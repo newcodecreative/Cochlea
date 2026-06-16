@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include "ErbBandProcessor.h"
 
 class CochleaAudioProcessor : public juce::AudioProcessor
 {
@@ -10,6 +11,7 @@ public:
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -29,13 +31,40 @@ public:
     void getStateInformation (juce::MemoryBlock&) override {}
     void setStateInformation (const void*, int) override {}
 
-    // FFT data for spectrum display
     static constexpr int fftOrder = 11;
     static constexpr int fftSize  = 1 << fftOrder;
 
     juce::AbstractFifo abstractFifo { 1 << 15 };
     juce::AudioBuffer<float> audioFifo;
 
+    // ERB processor
+    ErbBandProcessor erbProcessor;
+
+    // Band data for display — written by audio thread, read by UI thread
+    std::array<std::atomic<float>, ErbBandProcessor::numBands> bandGains;
+    std::array<std::atomic<float>, ErbBandProcessor::numBands> bandEnvelopes;
+
+    // Parameters
+    std::atomic<float> paramInhibition { 0.5f };
+    std::atomic<float> paramReach      { 0.5f };
+    std::atomic<float> paramSpeed      { 0.5f };
+    std::atomic<float> paramDepth      { 0.5f };
+
 private:
+    juce::dsp::FFT                      forwardFFT;
+    juce::dsp::WindowingFunction<float> window;
+
+    std::array<float, fftSize * 2> fftData;
+    std::array<float, fftSize>     fifoData;
+    std::array<float, ErbBandProcessor::numBands> gainPerBand;
+
+    std::vector<float> monoMix;
+
+    int  fifoIndex         = 0;
+    bool nextFFTBlockReady = false;
+
+    void pushSampleIntoFifo (float sample);
+    void runFFTAndProcess();
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaAudioProcessor)
 };

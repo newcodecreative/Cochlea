@@ -27,6 +27,7 @@ target_sources(COCHLEA
     PRIVATE
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
+        Source/ErbBandProcessor.h
 )
 
 target_include_directories(COCHLEA
