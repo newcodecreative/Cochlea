@@ -127,6 +127,9 @@ void CochleaAudioProcessor::runFFTAndProcess()
         gainPerBand.data()
     );
 
+    debugMaxInputDB.store (erbProcessor.lastMaxInputDB);
+    debugMinGainDB.store  (erbProcessor.lastMinGainDB);
+
     for (int n = 0; n < ErbBandProcessor::numBands; ++n)
     {
         bandGains[n].store     (gainPerBand[n]);

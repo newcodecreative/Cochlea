@@ -44,6 +44,10 @@ public:
     std::array<std::atomic<float>, ErbBandProcessor::numBands> bandGains;
     std::array<std::atomic<float>, ErbBandProcessor::numBands> bandEnvelopes;
 
+    // Diagnostics
+    std::atomic<float> debugMaxInputDB { -100.0f };
+    std::atomic<float> debugMinGainDB  { 0.0f };
+
     // Parameters
     std::atomic<float> paramInhibition { 0.5f };
     std::atomic<float> paramReach      { 0.5f };
