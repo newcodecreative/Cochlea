@@ -32,43 +32,56 @@ public:
     void setStateInformation (const void*, int) override {}
 
     static constexpr int fftOrder = 11;
-    static constexpr int fftSize  = 1 << fftOrder;
+    static constexpr int fftSize  = 1 << fftOrder; // 2048
+    static constexpr int hopSize  = fftSize / 2;    // 50% overlap
 
     juce::AbstractFifo abstractFifo { 1 << 15 };
     juce::AudioBuffer<float> audioFifo;
 
-    // ERB processor
     ErbBandProcessor erbProcessor;
 
-    // Band data for display — written by audio thread, read by UI thread
     std::array<std::atomic<float>, ErbBandProcessor::numBands> bandGains;
     std::array<std::atomic<float>, ErbBandProcessor::numBands> bandEnvelopes;
 
-    // Diagnostics
-    std::atomic<float> debugMaxInputDB { -100.0f };
-    std::atomic<float> debugMinGainDB  { 0.0f };
+    std::atomic<float> debugMaxInputDB  { -100.0f };
+    std::atomic<float> debugMinGainDB   { 0.0f };
+    std::atomic<float> debugInputRMS    { 0.0f };
+    std::atomic<float> debugOutputRMS   { 0.0f };
 
-    // Parameters
-    std::atomic<float> paramInhibition { 0.5f };
+    std::atomic<float> paramInhibition { 0.0f };
     std::atomic<float> paramReach      { 0.5f };
     std::atomic<float> paramSpeed      { 0.5f };
     std::atomic<float> paramDepth      { 0.5f };
+    // Output EQ — design choice, not biologically derived. Fixed test values for now.
+std::atomic<float> paramLowShelf  { 4.0f };  // dB
+std::atomic<float> paramMidBell   { 0.0f };  // dB
+std::atomic<float> paramHighShelf { 0.0f };  // dB
+std::atomic<bool> requestCalibration { true }; // calibrate on first load automatically
+
+    int getLatencySamples() const { return fftSize; }
 
 private:
     juce::dsp::FFT                      forwardFFT;
-    juce::dsp::WindowingFunction<float> window;
+    juce::dsp::WindowingFunction<float> analysisWindow;
 
-    std::array<float, fftSize * 2> fftData;
-    std::array<float, fftSize>     fifoData;
+    std::vector<float> inputRingBuffer;
+    int inputRingWritePos = 0;
+    int samplesUntilNextFrame = 0;
+
+    std::vector<float> outputAccumulator;
+    int outputReadPos = 0;
+
+    std::array<float, fftSize * 2> fftWorkBuffer;
     std::array<float, ErbBandProcessor::numBands> gainPerBand;
 
     std::vector<float> monoMix;
+    std::vector<float> frameBuffer;
 
     int  fifoIndex         = 0;
     bool nextFFTBlockReady = false;
 
-    void pushSampleIntoFifo (float sample);
-    void runFFTAndProcess();
+    void processFrame();
+    void applyGainToSpectrum();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaAudioProcessor)
 };

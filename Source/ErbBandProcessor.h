@@ -23,6 +23,11 @@
  * - w_above / w_below: Informed approximation — asymmetric falloff rates
  *   reflect upward spread of masking (~10 dB/Bark high side, ~27 dB/Bark low side)
  *   translated to linear weight ratios. Not direct transcriptions of the data.
+ *
+ * Makeup gain calibration:
+ * Design choice, not biologically derived. Converges quickly (~2 sec) when
+ * triggered, then freezes — avoiding a continuously-adapting gain that would
+ * create an audible, unpredictable "ramp" during normal listening.
  */
 
 class ErbBandProcessor
@@ -51,12 +56,16 @@ public:
 
         computeBandBinRanges (fftSize, sampleRate);
 
-        envelopes.fill     (0.0f);
-        gainReduction.fill (0.0f);
-        smoothedGain.fill  (1.0f);
+        envelopes.fill      (0.0f);
+        gainReduction.fill  (0.0f);
+        smoothedGain.fill   (1.0f);
+        avgGainHistory.fill (1.0f);
 
-        lastMinGainDB     = 0.0f;
-        lastMaxInputDB    = -100.0f;
+        lastMinGainDB  = 0.0f;
+        lastMaxInputDB = -100.0f;
+
+        isCalibrating = false;
+        calibrationFramesRemaining = 0;
     }
 
     /**
@@ -118,10 +127,10 @@ public:
             inhibition = ownOnly + inhibitionParam * (inhibition - ownOnly);
 
             // --- Step 3: Gain curve ---
-            float threshdB        = 10.0f;  // lowered so typical signal levels actually cross it
-            float ratio            = 3.0f;
-            float kneeWidthdB      = 10.0f;
-            float maxReductionDB   = depthParam * -24.0f;
+            float threshdB        = 10.0f;
+            float ratio             = 3.0f;
+            float kneeWidthdB       = 10.0f;
+            float maxReductionDB    = depthParam * -24.0f;
 
             float inputDB = juce::Decibels::gainToDecibels (inhibition + 1e-9f);
             frameMaxInputDB = juce::jmax (frameMaxInputDB, inputDB);
@@ -143,10 +152,17 @@ public:
             smoothedGain[n] = coeff * smoothedGain[n] + (1.0f - coeff) * targetGain;
 
             outGainPerBand[n] = smoothedGain[n];
+
+            // --- Step 5: Calibrated per-band average for makeup gain ---
+            // During calibration: fast convergence (~0.3s per step). After: frozen.
+            float avgCoeff = isCalibrating ? 0.95f : 1.0f;
+            avgGainHistory[n] = avgCoeff * avgGainHistory[n] + (1.0f - avgCoeff) * smoothedGain[n];
         }
 
         lastMaxInputDB = frameMaxInputDB;
         lastMinGainDB  = frameMinGainDB;
+
+        updateCalibrationState();
     }
 
     std::pair<int,int> getBinRange (int bandIndex) const
@@ -156,13 +172,38 @@ public:
 
     float getEnvelope (int bandIndex) const { return envelopes[bandIndex]; }
     float getSmoothedGain (int bandIndex) const { return smoothedGain[bandIndex]; }
+    float getAverageGain (int bandIndex) const { return avgGainHistory[bandIndex]; }
 
     void reset()
     {
-        envelopes.fill     (0.0f);
-        gainReduction.fill (0.0f);
-        smoothedGain.fill  (1.0f);
+        envelopes.fill      (0.0f);
+        gainReduction.fill  (0.0f);
+        smoothedGain.fill   (1.0f);
+        avgGainHistory.fill (1.0f);
+
+        isCalibrating = false;
+        calibrationFramesRemaining = 0;
     }
+
+    // --- Calibration control ---
+    void startCalibration()
+    {
+        isCalibrating = true;
+        calibrationFramesRemaining = 86; // ~2 sec at 43 fps
+    }
+
+    void updateCalibrationState()
+    {
+        if (isCalibrating)
+        {
+            --calibrationFramesRemaining;
+            if (calibrationFramesRemaining <= 0)
+                isCalibrating = false;
+        }
+    }
+
+    bool isCalibrating = false;
+    int  calibrationFramesRemaining = 0;
 
     // Diagnostics — read from UI thread
     float lastMaxInputDB = -100.0f;
@@ -223,6 +264,7 @@ private:
     std::array<float, numBands> envelopes;
     std::array<float, numBands> gainReduction;
     std::array<float, numBands> smoothedGain;
+    std::array<float, numBands> avgGainHistory;
 
     std::array<int, numBands> bandBinStart;
     std::array<int, numBands> bandBinEnd;

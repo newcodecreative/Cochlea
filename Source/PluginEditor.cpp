@@ -4,6 +4,10 @@ CochleaAudioProcessorEditor::CochleaAudioProcessorEditor (CochleaAudioProcessor&
     : AudioProcessorEditor (&p), processor (p), spectrumDisplay (p)
 {
     addAndMakeVisible (spectrumDisplay);
+
+    addAndMakeVisible (recalibrateButton);
+    recalibrateButton.onClick = [this] { processor.requestCalibration.store (true); };
+
     setSize (800, 300);
 }
 
@@ -17,4 +21,5 @@ void CochleaAudioProcessorEditor::paint (juce::Graphics& g)
 void CochleaAudioProcessorEditor::resized()
 {
     spectrumDisplay.setBounds (getLocalBounds());
+    recalibrateButton.setBounds (10, getHeight() - 40, 120, 30);
 }

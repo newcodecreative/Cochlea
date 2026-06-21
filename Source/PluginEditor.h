@@ -51,11 +51,10 @@ public:
             g.fillRect (x, bounds.getY(), barWidth - gap, bounds.getHeight());
 
             if (grHeight > 0.5f)
-{
-    // Gain reduction shown as a hatched red-orange overlay, independent of band color
-    g.setColour (juce::Colour (0xffff5544).withAlpha (0.5f));
-    g.fillRect (x, bounds.getBottom() - envHeight, barWidth - gap, grHeight);
-}
+            {
+                g.setColour (juce::Colour (0xffff5544).withAlpha (0.5f));
+                g.fillRect (x, bounds.getBottom() - envHeight, barWidth - gap, grHeight);
+            }
 
             g.setColour (colour);
             g.fillRect (x, bounds.getBottom() - activeHeight, barWidth - gap, activeHeight);
@@ -67,11 +66,19 @@ public:
             }
         }
 
+        // Calibration status
+        juce::String calStatus = processor.erbProcessor.isCalibrating ? "CALIBRATING..." : "Calibrated";
+        g.setColour (processor.erbProcessor.isCalibrating ? juce::Colours::orange : juce::Colours::lightgreen);
+        g.setFont (16.0f);
+        g.drawText (calStatus, 10, 38, 200, 24, juce::Justification::left);
+
+        // Diagnostics
         g.setColour (juce::Colours::white);
         g.setFont (16.0f);
-        g.drawText ("Max input: " + juce::String (processor.debugMaxInputDB.load(), 1) +
-                    " dB   Min gain: " + juce::String (processor.debugMinGainDB.load(), 1) + " dB",
-                    10, 10, 400, 24, juce::Justification::left);
+        g.drawText ("In RMS: " + juce::String (processor.debugInputRMS.load(), 4) +
+                    "  Out RMS: " + juce::String (processor.debugOutputRMS.load(), 4) +
+                    "  Ratio: " + juce::String (processor.debugOutputRMS.load() / juce::jmax (0.0001f, processor.debugInputRMS.load()), 3),
+                    10, 10, 500, 24, juce::Justification::left);
     }
 
     void resized() override {}
@@ -94,5 +101,7 @@ public:
 private:
     CochleaAudioProcessor& processor;
     ErbSpectrumDisplay     spectrumDisplay;
+    juce::TextButton       recalibrateButton { "Recalibrate" };
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaAudioProcessorEditor)
 };
