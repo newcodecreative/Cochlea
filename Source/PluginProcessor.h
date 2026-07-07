@@ -32,8 +32,8 @@ public:
     void setStateInformation (const void*, int) override {}
 
     static constexpr int fftOrder = 11;
-    static constexpr int fftSize  = 1 << fftOrder; // 2048
-    static constexpr int hopSize  = fftSize / 2;    // 50% overlap
+    static constexpr int fftSize  = 1 << fftOrder;
+    static constexpr int hopSize  = fftSize / 2;
 
     juce::AbstractFifo abstractFifo { 1 << 15 };
     juce::AudioBuffer<float> audioFifo;
@@ -48,15 +48,22 @@ public:
     std::atomic<float> debugInputRMS    { 0.0f };
     std::atomic<float> debugOutputRMS   { 0.0f };
 
+    // Main parameters
     std::atomic<float> paramInhibition { 0.0f };
     std::atomic<float> paramReach      { 0.5f };
     std::atomic<float> paramSpeed      { 0.5f };
     std::atomic<float> paramDepth      { 0.5f };
-    // Output EQ — design choice, not biologically derived. Fixed test values for now.
-std::atomic<float> paramLowShelf  { 4.0f };  // dB
-std::atomic<float> paramMidBell   { 0.0f };  // dB
-std::atomic<float> paramHighShelf { 0.0f };  // dB
-std::atomic<bool> requestCalibration { true }; // calibrate on first load automatically
+
+    // Output EQ
+    std::atomic<float> paramLowShelf   { 0.0f };
+    std::atomic<float> paramMidBell    { 0.0f };
+    std::atomic<float> paramHighShelf  { 0.0f };
+
+    // Output controls
+    std::atomic<float> paramBlend      { 1.0f };
+    std::atomic<float> paramOutputTrim { 0.5f };
+    std::atomic<bool>  paramAutoGain   { true };
+    std::atomic<bool> requestCalibration { true };
 
     int getLatencySamples() const { return fftSize; }
 
@@ -65,11 +72,15 @@ private:
     juce::dsp::WindowingFunction<float> analysisWindow;
 
     std::vector<float> inputRingBuffer;
-    int inputRingWritePos = 0;
+    int inputRingWritePos     = 0;
     int samplesUntilNextFrame = 0;
 
     std::vector<float> outputAccumulator;
     int outputReadPos = 0;
+
+    // Dry delay buffer for latency-aligned parallel blend
+    std::vector<float> dryDelayBuffer;
+    int dryDelayWritePos = 0;
 
     std::array<float, fftSize * 2> fftWorkBuffer;
     std::array<float, ErbBandProcessor::numBands> gainPerBand;

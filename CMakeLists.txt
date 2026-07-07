@@ -23,6 +23,17 @@ juce_add_plugin(COCHLEA
     PRODUCT_NAME "COCHLEA"
 )
 
+juce_add_binary_data(CochleaData
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/COCHLEA_BG.jpg
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Main_Knob.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Mix_Knob.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/dot_off.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/dot_on.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/autogain_off.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/autogain_on.png
+)
+
 target_sources(COCHLEA
     PRIVATE
         Source/PluginProcessor.cpp
@@ -44,6 +55,7 @@ target_compile_definitions(COCHLEA
 
 target_link_libraries(COCHLEA
     PRIVATE
+        CochleaData
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC

@@ -130,7 +130,7 @@ public:
             float threshdB        = 10.0f;
             float ratio             = 3.0f;
             float kneeWidthdB       = 10.0f;
-            float maxReductionDB    = depthParam * -24.0f;
+            float maxReductionDB = (1.0f - depthParam) * -24.0f;
 
             float inputDB = juce::Decibels::gainToDecibels (inhibition + 1e-9f);
             frameMaxInputDB = juce::jmax (frameMaxInputDB, inputDB);
