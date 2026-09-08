@@ -263,7 +263,7 @@ if (paramAutoGain.load())
     float lowerMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (lowerBand));
     float upperMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (upperBand));
     makeup = lowerMakeup * (1.0f - t) + upperMakeup * t;
-    makeup = juce::jlimit (1.0f, 8.0f, makeup);
+    makeup = juce::jlimit (1.0f, 4.0f, makeup);
 }
 
         float gain = gainPerBand[lowerBand] * (1.0f - t) + gainPerBand[upperBand] * t;
