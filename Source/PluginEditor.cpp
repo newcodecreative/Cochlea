@@ -147,7 +147,17 @@ CochleaAudioProcessorEditor::CochleaAudioProcessorEditor (CochleaAudioProcessor&
     addAndMakeVisible (*knobBlend);
     addAndMakeVisible (*toggleAutoGain);
     addAndMakeVisible (recalibrateButton);
-
+// Restore knob positions from current processor state
+knobInhibition->setValue (processor.paramInhibition.load());
+knobReach->setValue      (processor.paramReach.load());
+knobSpeed->setValue      (processor.paramSpeed.load());
+knobDepth->setValue      (processor.paramDepth.load());
+knobLow->setValue        (juce::jmap (processor.paramLowShelf.load(),  -6.0f, 6.0f, 0.0f, 1.0f));
+knobMid->setValue        (juce::jmap (processor.paramMidBell.load(),   -6.0f, 6.0f, 0.0f, 1.0f));
+knobHigh->setValue       (juce::jmap (processor.paramHighShelf.load(), -6.0f, 6.0f, 0.0f, 1.0f));
+knobOutput->setValue     (processor.paramOutputTrim.load());
+knobBlend->setValue      (processor.paramBlend.load());
+toggleAutoGain->setState (processor.paramAutoGain.load());
     startTimerHz (30);
     setSize (PLUGIN_W, PLUGIN_H);
 }

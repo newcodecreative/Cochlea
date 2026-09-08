@@ -263,7 +263,7 @@ if (paramAutoGain.load())
     float lowerMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (lowerBand));
     float upperMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (upperBand));
     makeup = lowerMakeup * (1.0f - t) + upperMakeup * t;
-    makeup = juce::jlimit (1.0f, 4.0f, makeup);
+    makeup = juce::jlimit (1.0f, 8.0f, makeup);
 }
 
         float gain = gainPerBand[lowerBand] * (1.0f - t) + gainPerBand[upperBand] * t;
@@ -304,4 +304,40 @@ juce::AudioProcessorEditor* CochleaAudioProcessor::createEditor()
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new CochleaAudioProcessor();
+}
+
+void CochleaAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    juce::XmlElement xml ("CochleaState");
+
+    xml.setAttribute ("inhibition",  (double) paramInhibition.load());
+    xml.setAttribute ("reach",       (double) paramReach.load());
+    xml.setAttribute ("speed",       (double) paramSpeed.load());
+    xml.setAttribute ("depth",       (double) paramDepth.load());
+    xml.setAttribute ("lowShelf",    (double) paramLowShelf.load());
+    xml.setAttribute ("midBell",     (double) paramMidBell.load());
+    xml.setAttribute ("highShelf",   (double) paramHighShelf.load());
+    xml.setAttribute ("blend",       (double) paramBlend.load());
+    xml.setAttribute ("outputTrim",  (double) paramOutputTrim.load());
+    xml.setAttribute ("autoGain",    (int)    paramAutoGain.load());
+
+    copyXmlToBinary (xml, destData);
+}
+
+void CochleaAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || !xml->hasTagName ("CochleaState"))
+        return;
+
+    paramInhibition.store  ((float) xml->getDoubleAttribute ("inhibition",  0.0));
+    paramReach.store       ((float) xml->getDoubleAttribute ("reach",       0.5));
+    paramSpeed.store       ((float) xml->getDoubleAttribute ("speed",       0.5));
+    paramDepth.store       ((float) xml->getDoubleAttribute ("depth",       0.5));
+    paramLowShelf.store    ((float) xml->getDoubleAttribute ("lowShelf",    0.0));
+    paramMidBell.store     ((float) xml->getDoubleAttribute ("midBell",     0.0));
+    paramHighShelf.store   ((float) xml->getDoubleAttribute ("highShelf",   0.0));
+    paramBlend.store       ((float) xml->getDoubleAttribute ("blend",       1.0));
+    paramOutputTrim.store  ((float) xml->getDoubleAttribute ("outputTrim",  0.5));
+    paramAutoGain.store    ((bool)  xml->getIntAttribute    ("autoGain",    1));
 }

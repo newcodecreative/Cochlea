@@ -156,6 +156,7 @@ public:
         g.drawImage (img, 0, 0, getWidth(), getHeight(),
                      0, 0, img.getWidth(), img.getHeight());
     }
+    void setState (bool s) { state = s; repaint(); }
 
     void mouseDown (const juce::MouseEvent&) override
     {

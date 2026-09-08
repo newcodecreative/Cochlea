@@ -28,8 +28,8 @@ public:
     const juce::String getProgramName (int) override { return {}; }
     void changeProgramName (int, const juce::String&) override {}
 
-    void getStateInformation (juce::MemoryBlock&) override {}
-    void setStateInformation (const void*, int) override {}
+    void getStateInformation (juce::MemoryBlock& destData) override;
+void setStateInformation (const void* data, int sizeInBytes) override;
 
     static constexpr int fftOrder = 11;
     static constexpr int fftSize  = 1 << fftOrder;
@@ -49,7 +49,7 @@ public:
     std::atomic<float> debugOutputRMS   { 0.0f };
 
     // Main parameters
-    std::atomic<float> paramInhibition { 0.0f };
+    std::atomic<float> paramInhibition { 0.5f };
     std::atomic<float> paramReach      { 0.5f };
     std::atomic<float> paramSpeed      { 0.5f };
     std::atomic<float> paramDepth      { 0.5f };
