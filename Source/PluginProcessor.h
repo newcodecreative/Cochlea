@@ -69,6 +69,12 @@ public:
     // Band solo: -1 = off, 0..31 = hear only that band (set by the editor while the
     // mouse is held on the dial). Never saved with the project.
     std::atomic<int>   soloBand { -1 };
+    // While soloing: false = hear what Cochlea REMOVES from the band (default),
+    // true = hear what REMAINS. Removed + Remaining = the original band.
+    std::atomic<bool>  soloRemaining  { false };
+
+    // Editor size multiplier chosen from the right-click menu (1.0 = default size)
+    std::atomic<float> uiScale  { 1.0f };
 
     int getLatencySamples() const { return fftSize; }
 
@@ -92,6 +98,7 @@ private:
 
     float soloFade       = 0.0f;   // 0 = normal sound, 1 = fully soloed (smoothed per frame)
     int   soloActiveBand = 0;
+    float soloModeFade   = 0.0f;   // 0 = removed material, 1 = remaining material
 
     // Shared detection / gain data (identical gains are applied to every channel)
     std::array<float, ErbBandProcessor::numBands> gainPerBand;

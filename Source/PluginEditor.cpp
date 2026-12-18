@@ -1,6 +1,9 @@
 #include "PluginEditor.h"
 #include <BinaryData.h>
 
+// Default window is 90% of the design size; right-click menu scales from there.
+static constexpr float kBaseScale = 0.9f;
+
 static constexpr int PLUGIN_W = 875;
 static constexpr int PLUGIN_H = 1000;
 
@@ -26,7 +29,7 @@ static constexpr int KX_DEP = 510;
 static constexpr int KX_LOW = 172, KY_EQ = 946;
 static constexpr int KX_MID = 307;
 static constexpr int KX_HIG = 442;
-static constexpr int KX_BLE = 697, KY_BLE = 936;
+static constexpr int KX_BLE = 697, KY_BLE = 940;
 static constexpr int KX_OUT = 775, KY_OUT = 875;
 static constexpr int KX_TOG = 603, KY_TOG = 886;
 static constexpr int KX_LED = 774, KY_LED = 938;
@@ -129,7 +132,37 @@ CochleaAudioProcessorEditor::CochleaAudioProcessorEditor (CochleaAudioProcessor&
     addAndMakeVisible (calibrateButton);
 
     startTimerHz (30);
+    setScaleFactor (kBaseScale * processor.uiScale.load());
     setSize (PLUGIN_W, PLUGIN_H);
+}
+
+// Right-click anywhere on the background to pick a window size.
+void CochleaAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+        showScaleMenu();
+}
+
+void CochleaAudioProcessorEditor::showScaleMenu()
+{
+    const float current = processor.uiScale.load();
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Window size");
+
+    const float scales[] = { 0.75f, 1.0f, 1.25f, 1.5f };
+    for (int i = 0; i < 4; ++i)
+        menu.addItem (i + 1, juce::String ((int) std::round (scales[i] * 100.0f)) + "%",
+                      true, std::abs (current - scales[i]) < 0.01f);
+
+    menu.showMenuAsync (juce::PopupMenu::Options(), [this, scales] (int result)
+    {
+        if (result >= 1 && result <= 4)
+        {
+            processor.uiScale.store (scales[result - 1]);
+            setScaleFactor (kBaseScale * scales[result - 1]);
+        }
+    });
 }
 
 CochleaAudioProcessorEditor::~CochleaAudioProcessorEditor()

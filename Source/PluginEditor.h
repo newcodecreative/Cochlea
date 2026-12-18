@@ -133,7 +133,12 @@ public:
         for (auto& h : history) h.fill (kBaseRadius);
         startTimerHz (60);
     }
-    ~CochleaDisplay() override { processor.soloBand.store (-1); stopTimer(); }
+    ~CochleaDisplay() override
+    {
+        processor.soloBand.store (-1);
+        processor.soloRemaining.store (false);
+        stopTimer();
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -147,7 +152,7 @@ public:
         const juce::Colour dialCol     (0xff9a4a00);   // darker orange for numbers
 
         drawDial (g, cx, cy, R, dialCol);
-        drawHover (g, cx, cy, R, energyColor);
+        drawHover (g, cx, cy, R, energyColor, supColor);
 
         const Curve rin  = makeCurve (inLvl);
         const Curve rout = makeCurve (outLvl);
@@ -198,20 +203,38 @@ public:
         }
 
         // Teal: the output, brighter where Cochlea is turning a band down
+        // Drawn in short continuous runs with smooth joins (no gaps between pieces).
         const int n = (int) pout.size();
-        for (int i = 0; i < n; ++i)
+        constexpr int runLen = 4;
+        for (int start = 0; start < n; start += runLen)
         {
-            const int j = (i + 1) % n;
-            const float u = (i <= kPts) ? float (i) / float (kPts)
-                                         : float (2 * kPts - i) / float (kPts);
-            const int band = juce::jlimit (0, 31, (int) std::round (u * 31.0f));
-            const float a = juce::jlimit (0.0f, 1.0f, 0.22f + sup[(size_t) band] * 3.5f);
+            juce::Path run;
+            float alphaSum = 0.0f;
+            int   count    = 0;
+
+            for (int k = 0; k <= runLen; ++k)
+            {
+                const int i = (start + k) % n;
+                const auto& pt = pout[(size_t) i];
+                if (k == 0) run.startNewSubPath (pt); else run.lineTo (pt);
+
+                if (k < runLen)
+                {
+                    const float u = (i <= kPts) ? float (i) / float (kPts)
+                                                 : float (2 * kPts - i) / float (kPts);
+                    const int band = juce::jlimit (0, 31, (int) std::round (u * 31.0f));
+                    alphaSum += juce::jlimit (0.0f, 1.0f, 0.22f + sup[(size_t) band] * 3.5f);
+                    ++count;
+                }
+            }
+
+            const float a = alphaSum / (float) juce::jmax (1, count);
             g.setColour (supColor.withAlpha (a * 0.12f));
-            g.drawLine (pout[(size_t) i].x, pout[(size_t) i].y,
-                        pout[(size_t) j].x, pout[(size_t) j].y, 5.0f);
+            g.strokePath (run, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved,
+                                                      juce::PathStrokeType::butt));
             g.setColour (supColor.withAlpha (a));
-            g.drawLine (pout[(size_t) i].x, pout[(size_t) i].y,
-                        pout[(size_t) j].x, pout[(size_t) j].y, 1.4f);
+            g.strokePath (run, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                      juce::PathStrokeType::butt));
         }
     }
 
@@ -227,21 +250,34 @@ public:
 
     void mouseMove (const juce::MouseEvent& e) override
     {
-        setHover (bandAt (e.position));
+        if (! latched) setHover (bandAt (e.position));
     }
 
     void mouseExit (const juce::MouseEvent&) override
     {
-        if (! soloing) setHover (-1);
+        if (! soloing && ! latched) setHover (-1);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        // Only a real right-click opens the size menu from here. Ctrl+click is not
+        // forwarded: inside the dial, Ctrl belongs to the solo (it latches the hold).
+        if (e.mods.isPopupMenu() && e.mods.isRightButtonDown())
+        {
+            if (auto* parent = getParentComponent())
+                parent->mouseDown (e.getEventRelativeTo (parent));
+            return;
+        }
+
+        latched = false;   // clicking the ring while a solo is held starts a fresh solo
+
         const int b = bandAt (e.position);
         setHover (b);
         if (b >= 0)
         {
             soloing = true;
+            soloRemainingMode = e.mods.isShiftDown();
+            processor.soloRemaining.store (soloRemainingMode);
             processor.soloBand.store (b);
             repaint();
         }
@@ -252,13 +288,27 @@ public:
         const int b = bandAt (e.position);
         if (b < 0) return;
         setHover (b);
-        if (soloing) processor.soloBand.store (b);
+        if (soloing)
+        {
+            soloRemainingMode = e.mods.isShiftDown();
+            processor.soloRemaining.store (soloRemainingMode);
+            processor.soloBand.store (b);
+        }
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
         soloing = false;
+
+        if (latched)    // Ctrl was pressed during the hold: keep the solo going
+        {
+            repaint();
+            return;
+        }
+
+        soloRemainingMode = false;
         processor.soloBand.store (-1);
+        processor.soloRemaining.store (false);
         setHover (hitTest ((int) e.position.x, (int) e.position.y) ? bandAt (e.position) : -1);
         repaint();
     }
@@ -280,7 +330,8 @@ private:
     }
 
     // Highlight the hovered band (both mirrored sides) and show its frequency
-    void drawHover (juce::Graphics& g, float cx, float cy, float R, juce::Colour col) const
+    void drawHover (juce::Graphics& g, float cx, float cy, float R,
+                    juce::Colour orange, juce::Colour teal) const
     {
         const int b = hoverBand;
         if (b < 0) return;
@@ -293,7 +344,11 @@ private:
         wedge.addPieSegment (cx - R, cy - R, R * 2.0f, R * 2.0f, pi - phi2, pi - phi1, 0.35f);
         wedge.addPieSegment (cx - R, cy - R, R * 2.0f, R * 2.0f, phi1 - pi, phi2 - pi, 0.35f);
 
-        g.setColour (col.withAlpha (soloing ? 0.20f : 0.08f));
+        // Orange = your original signal, teal = what Cochlea outputs
+        const juce::Colour neutral (0xff8a96a2);
+        const bool active = soloing || latched;
+        const juce::Colour col = ! active ? orange : (soloRemainingMode ? neutral : teal);
+        g.setColour (col.withAlpha (active ? 0.22f : 0.08f));
         g.fillPath (wedge);
 
         const float hz = ErbBandProcessor::bandCenters[(size_t) b];
@@ -306,10 +361,27 @@ private:
                     juce::Justification::centred, false);
 
         g.setFont (juce::Font ("Monaco", 11.0f, juce::Font::plain));
-        g.setColour (col.withAlpha (soloing ? 0.9f : 0.45f));
-        g.drawText (soloing ? "SOLO" : "HOLD TO SOLO",
-                    juce::Rectangle<float> (cx - 80.0f, cy + 2.0f, 160.0f, 16.0f),
+        g.setColour (col.withAlpha (active ? 0.9f : 0.45f));
+        const char* modeText = ! active ? "HOLD: WHAT'S REMOVED"
+                             : latched ? (soloRemainingMode ? "HELD: REMAINS" : "HELD: REMOVED")
+                                       : (soloRemainingMode ? "SOLO: REMAINS" : "SOLO: REMOVED");
+        g.drawText (modeText,
+                    juce::Rectangle<float> (cx - 100.0f, cy + 2.0f, 200.0f, 16.0f),
                     juce::Justification::centred, false);
+
+        g.setColour (col.withAlpha (0.35f));
+        g.drawText (active ? "SHIFT TO SWITCH" : "SHIFT: WHAT REMAINS",
+                    juce::Rectangle<float> (cx - 100.0f, cy + 18.0f, 200.0f, 16.0f),
+                    juce::Justification::centred, false);
+
+        // Latch hint: appears while the mouse is held, and stays while a solo is held
+        if (active)
+        {
+            g.setColour (col.withAlpha (latched ? 0.85f : 0.55f));
+            g.drawText (latched ? "CTRL TO RELEASE" : "CTRL TO HOLD",
+                        juce::Rectangle<float> (cx - 100.0f, cy + 34.0f, 200.0f, 16.0f),
+                        juce::Justification::centred, false);
+        }
     }
 
     // ---- Geometry (logical editor pixels) ----
@@ -338,17 +410,37 @@ private:
 
     using Curve = std::array<float, kPts + 1>;
 
+    // Smooth curve through the band values (Catmull-Rom). The ends are mirrored so the
+    // slope is zero at the top and bottom, where the left and right halves meet.
     static float interpBands (const std::array<float, 32>& a, float u)
     {
         const float x = u * 31.0f;
         const int   i = juce::jlimit (0, 30, (int) std::floor (x));
-        const float f = x - (float) i;
-        const float s = f * f * (3.0f - 2.0f * f);
-        return a[(size_t) i] * (1.0f - s) + a[(size_t) i + 1] * s;
+        const float t = x - (float) i;
+
+        const float p1 = a[(size_t) i];
+        const float p2 = a[(size_t) i + 1];
+        const float p0 = (i > 0)  ? a[(size_t) i - 1] : a[1];
+        const float p3 = (i < 30) ? a[(size_t) i + 2] : a[30];
+
+        const float v = 0.5f * ((2.0f * p1)
+                              + (-p0 + p2) * t
+                              + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t * t
+                              + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t * t * t);
+        return juce::jlimit (0.0f, 1.0f, v);
     }
 
-    static Curve makeCurve (const std::array<float, 32>& lvl)
+    static Curve makeCurve (const std::array<float, 32>& raw)
     {
+        // Light 1-2-1 smoothing across neighbouring bands (display only)
+        std::array<float, 32> lvl;
+        for (size_t i = 0; i < 32; ++i)
+        {
+            const float lo = raw[i > 0  ? i - 1 : 1];
+            const float hi = raw[i < 31 ? i + 1 : 30];
+            lvl[i] = 0.25f * lo + 0.5f * raw[i] + 0.25f * hi;
+        }
+
         Curve c;
         for (int i = 0; i <= kPts; ++i)
             c[(size_t) i] = kBaseRadius + kRadiusSpan * interpBands (lvl, float (i) / float (kPts));
@@ -438,6 +530,44 @@ private:
 
     void timerCallback() override
     {
+        // Keyboard modifiers are read straight from the system, so this works even
+        // when the mouse is not moving and the plugin window has no key focus.
+        const auto mods = juce::ModifierKeys::getCurrentModifiersRealtime();
+
+        // Ctrl pressed during a hold latches the solo (mouse is then free for the knobs).
+        // Ctrl pressed again releases it.
+        const bool ctrl = mods.isCtrlDown();
+        if (ctrl && ! prevCtrl)
+        {
+            if (soloing && ! latched)
+            {
+                latched = true;
+                repaint();
+            }
+            else if (latched)
+            {
+                latched           = false;
+                soloing           = false;
+                soloRemainingMode = false;
+                processor.soloBand.store (-1);
+                processor.soloRemaining.store (false);
+                hoverBand = -1;
+                repaint();
+            }
+        }
+        prevCtrl = ctrl;
+
+        // Shift while a solo is active switches removed / remains
+        if (soloing || latched)
+        {
+            const bool shift = mods.isShiftDown();
+            if (shift != soloRemainingMode)
+            {
+                soloRemainingMode = shift;
+                processor.soloRemaining.store (shift);
+            }
+        }
+
         std::array<float, 32> inDB, gainDB;
         float meanDB = 0.0f;
 
@@ -492,6 +622,9 @@ private:
     float refDB        = 0.0f;
     int   hoverBand    = -1;
     bool  soloing      = false;
+    bool  soloRemainingMode = false;
+    bool  latched      = false;   // solo kept on after the mouse button is released
+    bool  prevCtrl     = false;
     bool  meanPrimed   = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaDisplay)
@@ -507,9 +640,11 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
 
 private:
     void timerCallback() override { repaint(); }
+    void showScaleMenu();
 
     CochleaAudioProcessor& processor;
 

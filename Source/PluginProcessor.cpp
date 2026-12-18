@@ -149,7 +149,7 @@ void CochleaAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         dryDelayWritePos = (dryDelayWritePos + 1) % fftSize;
 
         float blend = paramBlend.load();
-        blend += (1.0f - blend) * soloFade;   // solo always plays the processed band only
+        blend += (1.0f - blend) * soloFade;   // solo never mixes in the dry signal
         const float trimGain = juce::Decibels::decibelsToGain (
             juce::jmap (paramOutputTrim.load(), 0.0f, 1.0f, -12.0f, 12.0f));
 
@@ -279,6 +279,12 @@ void CochleaAudioProcessor::computeBinGains()
         soloFade = soloTarget;
     const bool applySolo = soloFade > 0.0f;
 
+    // Removed vs remaining material, also faded to avoid clicks
+    const float rawTarget = soloRemaining.load() ? 1.0f : 0.0f;
+    soloModeFade += 0.35f * (rawTarget - soloModeFade);
+    if (std::abs (rawTarget - soloModeFade) < 0.01f)
+        soloModeFade = rawTarget;
+
     for (int bin = 0; bin < numBins; ++bin)
     {
         float binHz = (float (bin) / float (numBins)) * float (getSampleRate() / 2.0);
@@ -327,6 +333,7 @@ void CochleaAudioProcessor::computeBinGains()
                             (binHz - (highCornerHz - highWidthHz)) / (2.0f * highWidthHz));
         float highShelfGain = 1.0f + (highGainLin - 1.0f) * highShelfT;
 
+        const float processed = gain * makeup * lowShelfGain * midBellGain * highShelfGain;
         float soloMix = 1.0f;
         if (applySolo)
         {
@@ -335,10 +342,21 @@ void CochleaAudioProcessor::computeBinGains()
             const float m = (d <= 0.35f) ? 1.0f
                           : (d >= 0.65f) ? 0.0f
                           : 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (d - 0.35f) / 0.3f);
-            soloMix = (1.0f - soloFade) + soloFade * m;
+            soloMix = m;
         }
 
-        binGains[(size_t) bin] = gain * makeup * lowShelfGain * midBellGain * highShelfGain * soloMix;
+        if (applySolo)
+        {
+            // Removed = (1 - gain) of the band, Remaining = gain of the band.
+            // Gain here is Cochlea's reduction only (no auto-gain makeup, no output EQ),
+            // so Removed + Remaining adds back up to the original band exactly.
+            const float bandGain = (1.0f - gain) * (1.0f - soloModeFade) + gain * soloModeFade;
+            binGains[(size_t) bin] = processed * (1.0f - soloFade) + soloFade * soloMix * bandGain;
+        }
+        else
+        {
+            binGains[(size_t) bin] = processed;
+        }
     }
 }
 
@@ -366,6 +384,7 @@ void CochleaAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     xml.setAttribute ("blend",       (double) paramBlend.load());
     xml.setAttribute ("outputTrim",  (double) paramOutputTrim.load());
     xml.setAttribute ("autoGain",    (int)    paramAutoGain.load());
+    xml.setAttribute ("uiScale",     (double) uiScale.load());
 
     copyXmlToBinary (xml, destData);
 }
@@ -386,4 +405,5 @@ void CochleaAudioProcessor::setStateInformation (const void* data, int sizeInByt
     paramBlend.store       ((float) xml->getDoubleAttribute ("blend",       1.0));
     paramOutputTrim.store  ((float) xml->getDoubleAttribute ("outputTrim",  0.5));
     paramAutoGain.store    ((bool)  xml->getIntAttribute    ("autoGain",    1));
+    uiScale.store          (juce::jlimit (0.5f, 2.0f, (float) xml->getDoubleAttribute ("uiScale", 1.0)));
 }
