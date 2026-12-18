@@ -1,163 +1,133 @@
 #include "PluginEditor.h"
 #include <BinaryData.h>
 
-static constexpr int PLUGIN_W  = 875;
-static constexpr int PLUGIN_H  = 1000;
+static constexpr int PLUGIN_W = 875;
+static constexpr int PLUGIN_H = 1000;
 
-static constexpr int DISP_X    = 26;
-static constexpr int DISP_Y    = 148;
-static constexpr int DISP_W    = 822;
-static constexpr int DISP_H    = 422;
+// Display area (logical: asset coords / 2)
+static constexpr int DISP_X = 40;
+static constexpr int DISP_Y = 101;
+static constexpr int DISP_W = 700;
+static constexpr int DISP_H = 800;
 
-static constexpr int DOT_Y     = 578;
-static constexpr int DOT_H     = 15;
+// Knob sizes (logical: asset size / 2)
+static constexpr int MK = 80;   // main knobs 160/2
+static constexpr int EK = 55;   // EQ knobs 110/2
+static constexpr int TW = 25;   // toggle width
+static constexpr int TH = 25;   // toggle height
+static constexpr int LW = 16;   // LED width
+static constexpr int LH = 16;   // LED height
 
-// Main knob centers (asset coords / 2)
-static constexpr int KX_INH    = 128;
-static constexpr int KX_REA    = 334;
-static constexpr int KX_SPE    = 537;
-static constexpr int KX_DEP    = 745;
-static constexpr int KY_MAIN   = 713;
+// Knob centers (logical: asset coords / 2)
+static constexpr int KX_INH = 105, KY_MAIN = 875;
+static constexpr int KX_REA = 237;
+static constexpr int KX_SPE = 375;
+static constexpr int KX_DEP = 510;
+static constexpr int KX_LOW = 172, KY_EQ = 946;
+static constexpr int KX_MID = 307;
+static constexpr int KX_HIG = 442;
+static constexpr int KX_BLE = 697, KY_BLE = 936;
+static constexpr int KX_OUT = 775, KY_OUT = 875;
+static constexpr int KX_TOG = 603, KY_TOG = 886;
+static constexpr int KX_LED = 774, KY_LED = 938;
 
-// EQ knob centers (asset coords / 2)
-static constexpr int KX_LOW    = 164;
-static constexpr int KX_MID    = 436;
-static constexpr int KX_HIGH   = 709;
-static constexpr int KY_EQ     = 859;
-
-// New controls (asset coords / 2)
-static constexpr int KX_AUTOGAIN = 94;
-static constexpr int KX_OUTPUT   = 163;
-static constexpr int KX_BLEND    = 237;
-static constexpr int KY_NEW      = 956;
-
-// Knob sizes (logical)
-static constexpr int MAIN_KSZ  = 100;
-static constexpr int EQ_KSZ    = 62;
-static constexpr int SM_KSZ    = 37;  // 75px asset / 2
-
-// Toggle size (asset coords / 2)
-static constexpr int TOG_W     = 17;  // 35px / 2
-static constexpr int TOG_H     = 20;  // 41px / 2
+static constexpr int KNOB_FRAMES   = 129;
+static constexpr int KNOB_FRAME_W  = 210;
+static constexpr int KNOB_FRAME_H  = 210;
+static constexpr int BTN_FRAME_W   = 300;
+static constexpr int BTN_FRAME_H   = 300;
 
 CochleaAudioProcessorEditor::CochleaAudioProcessorEditor (CochleaAudioProcessor& p)
     : AudioProcessorEditor (&p),
       processor (p),
       display (p),
-      recalibrateButton ("Recalibrate")
+      calibrateButton ("CALIBRATE")
 {
     backgroundImage = juce::ImageCache::getFromMemory (
-        BinaryData::COCHLEA_BG_jpg, BinaryData::COCHLEA_BG_jpgSize);
+        BinaryData::COCHLEA_BG_V2_jpg, BinaryData::COCHLEA_BG_V2_jpgSize);
 
-    mainKnobImage = juce::ImageCache::getFromMemory (
-        BinaryData::Main_Knob_png, BinaryData::Main_Knob_pngSize);
+    knobFilmstrip = juce::ImageCache::getFromMemory (
+        BinaryData::Knob103150pixFilmstrip_png,
+        BinaryData::Knob103150pixFilmstrip_pngSize);
 
-    eqKnobImage = juce::ImageCache::getFromMemory (
-        BinaryData::Mix_Knob_png, BinaryData::Mix_Knob_pngSize);
+    buttonFilmstrip = juce::ImageCache::getFromMemory (
+        BinaryData::ButtonOF1Filmstrip_png,
+        BinaryData::ButtonOF1Filmstrip_pngSize);
 
-    dotOffImage = juce::ImageCache::getFromMemory (
-        BinaryData::dot_off_png, BinaryData::dot_off_pngSize);
+    ledOnImage = juce::ImageCache::getFromMemory (
+        BinaryData::CLIP_INDICATOR_ON_png,
+        BinaryData::CLIP_INDICATOR_ON_pngSize);
 
-    dotOnImage = juce::ImageCache::getFromMemory (
-        BinaryData::dot_on_png, BinaryData::dot_on_pngSize);
+    ledOffImage = juce::ImageCache::getFromMemory (
+        BinaryData::CLIP_INDICATOR_OFF_png,
+        BinaryData::CLIP_INDICATOR_OFF_pngSize);
 
-    autoGainOffImage = juce::ImageCache::getFromMemory (
-        BinaryData::autogain_off_png, BinaryData::autogain_off_pngSize);
+    auto makeMain = [&] (float v) {
+        return std::make_unique<CochleaKnob> (
+            knobFilmstrip, KNOB_FRAMES, KNOB_FRAME_W, KNOB_FRAME_H, v);
+    };
+    auto makeEQ = [&] (float v) {
+        return std::make_unique<CochleaKnob> (
+            knobFilmstrip, KNOB_FRAMES, KNOB_FRAME_W, KNOB_FRAME_H, v);
+    };
 
-    autoGainOnImage = juce::ImageCache::getFromMemory (
-        BinaryData::autogain_on_png, BinaryData::autogain_on_pngSize);
+    knobInhibition = makeMain (0.5f);
+    knobReach      = makeMain (0.5f);
+    knobSpeed      = makeMain (0.5f);
+    knobDepth      = makeMain (0.5f);
+    knobBlend      = makeMain (1.0f);
+    knobOutput     = makeMain (0.5f);
+    knobLow        = makeEQ   (0.5f);
+    knobMid        = makeEQ   (0.5f);
+    knobHigh       = makeEQ   (0.5f);
 
-    // Scale images
-    mainKnobImage = mainKnobImage.rescaled (MAIN_KSZ, MAIN_KSZ,
-                                            juce::Graphics::highResamplingQuality);
-    eqKnobImage   = eqKnobImage.rescaled   (EQ_KSZ,   EQ_KSZ,
-                                            juce::Graphics::highResamplingQuality);
-    smKnobImage   = juce::ImageCache::getFromMemory (
-                        BinaryData::Mix_Knob_png, BinaryData::Mix_Knob_pngSize)
-                        .rescaled (SM_KSZ, SM_KSZ, juce::Graphics::highResamplingQuality);
-    dotOffImage   = dotOffImage.rescaled (15, 15, juce::Graphics::highResamplingQuality);
-    dotOnImage    = dotOnImage.rescaled  (15, 15, juce::Graphics::highResamplingQuality);
-
-    const juce::Colour orange = juce::Colour (0xffa33f1c);
-    const juce::Colour teal   = juce::Colour (0xff357c8d);
-
-    // Main knobs
-    knobInhibition = std::make_unique<CochleaKnob> (mainKnobImage, orange, 0.5f);
-    knobReach      = std::make_unique<CochleaKnob> (mainKnobImage, teal,   0.5f);
-    knobSpeed      = std::make_unique<CochleaKnob> (mainKnobImage, teal,   0.5f);
-    knobDepth      = std::make_unique<CochleaKnob> (mainKnobImage, teal,   0.5f);
-
-    // EQ knobs
-    knobLow  = std::make_unique<CochleaKnob> (eqKnobImage, orange, 0.5f);
-    knobMid  = std::make_unique<CochleaKnob> (eqKnobImage, orange, 0.5f);
-    knobHigh = std::make_unique<CochleaKnob> (eqKnobImage, orange, 0.5f);
-
-    // New small knobs
-    knobOutput = std::make_unique<CochleaKnob> (smKnobImage, orange, 0.5f);
-    knobBlend  = std::make_unique<CochleaKnob> (smKnobImage, teal,   1.0f);
-
-    // Auto gain toggle
     toggleAutoGain = std::make_unique<CochleaToggle> (
-        autoGainOffImage, autoGainOnImage, true);
+        buttonFilmstrip, BTN_FRAME_W, BTN_FRAME_H, true);
 
-    dotRow = std::make_unique<CochleaDotRow> (p, dotOffImage, dotOnImage);
+    ledClip = std::make_unique<CochleaLED> (ledOnImage, ledOffImage);
 
-    // Callbacks
-    knobInhibition->onValueChange = [this] (float v)
-        { processor.paramInhibition.store (v); };
-    knobReach->onValueChange = [this] (float v)
-        { processor.paramReach.store (v); };
-    knobSpeed->onValueChange = [this] (float v)
-        { processor.paramSpeed.store (v); };
-    knobDepth->onValueChange = [this] (float v)
-        { processor.paramDepth.store (v); };
-    knobLow->onValueChange = [this] (float v)
-        { processor.paramLowShelf.store  (juce::jmap (v, 0.0f, 1.0f, -6.0f, 6.0f)); };
-    knobMid->onValueChange = [this] (float v)
-        { processor.paramMidBell.store   (juce::jmap (v, 0.0f, 1.0f, -6.0f, 6.0f)); };
-    knobHigh->onValueChange = [this] (float v)
-        { processor.paramHighShelf.store (juce::jmap (v, 0.0f, 1.0f, -6.0f, 6.0f)); };
-    knobOutput->onValueChange = [this] (float v)
-        { processor.paramOutputTrim.store (v); };
-    knobBlend->onValueChange = [this] (float v)
-        { processor.paramBlend.store (v); };
-    toggleAutoGain->onStateChange = [this] (bool state)
-        { processor.paramAutoGain.store (state); };
+    knobInhibition->onValueChange = [this] (float v) { processor.paramInhibition.store (v); };
+    knobReach->onValueChange      = [this] (float v) { processor.paramReach.store (v); };
+    knobSpeed->onValueChange      = [this] (float v) { processor.paramSpeed.store (v); };
+    knobDepth->onValueChange      = [this] (float v) { processor.paramDepth.store (v); };
+    knobBlend->onValueChange      = [this] (float v) { processor.paramBlend.store (v); };
+    knobOutput->onValueChange     = [this] (float v) { processor.paramOutputTrim.store (v); };
+    knobLow->onValueChange        = [this] (float v) { processor.paramLowShelf.store  (juce::jmap (v, 0.0f, 1.0f, -6.0f, 6.0f)); };
+    knobMid->onValueChange        = [this] (float v) { processor.paramMidBell.store   (juce::jmap (v, 0.0f, 1.0f, -6.0f, 6.0f)); };
+    knobHigh->onValueChange       = [this] (float v) { processor.paramHighShelf.store (juce::jmap (v, 0.0f, 1.0f, -6.0f, 6.0f)); };
+    toggleAutoGain->onStateChange = [this] (bool s)  { processor.paramAutoGain.store (s); };
 
-    // Recalibrate button
-    recalibrateButton.setColour (juce::TextButton::buttonColourId,
-                                 juce::Colours::transparentBlack);
-    recalibrateButton.setColour (juce::TextButton::textColourOffId,
-                                 juce::Colour (0xff888780));
-    recalibrateButton.setColour (juce::ComboBox::outlineColourId,
-                                 juce::Colour (0xff444441));
-    recalibrateButton.onClick = [this]
-        { processor.requestCalibration.store (true); };
+    calibrateButton.setColour (juce::TextButton::buttonColourId,  juce::Colours::transparentBlack);
+    calibrateButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff888880));
+    calibrateButton.setColour (juce::ComboBox::outlineColourId,   juce::Colour (0xff444440));
+    calibrateButton.onClick = [this] { processor.requestCalibration.store (true); };
+
+    // Restore saved state
+    knobInhibition->setValue (processor.paramInhibition.load());
+    knobReach->setValue      (processor.paramReach.load());
+    knobSpeed->setValue      (processor.paramSpeed.load());
+    knobDepth->setValue      (processor.paramDepth.load());
+    knobBlend->setValue      (processor.paramBlend.load());
+    knobOutput->setValue     (processor.paramOutputTrim.load());
+    knobLow->setValue        (juce::jmap (processor.paramLowShelf.load(),  -6.0f, 6.0f, 0.0f, 1.0f));
+    knobMid->setValue        (juce::jmap (processor.paramMidBell.load(),   -6.0f, 6.0f, 0.0f, 1.0f));
+    knobHigh->setValue       (juce::jmap (processor.paramHighShelf.load(), -6.0f, 6.0f, 0.0f, 1.0f));
+    toggleAutoGain->setState (processor.paramAutoGain.load());
 
     addAndMakeVisible (display);
-    addAndMakeVisible (*dotRow);
     addAndMakeVisible (*knobInhibition);
     addAndMakeVisible (*knobReach);
     addAndMakeVisible (*knobSpeed);
     addAndMakeVisible (*knobDepth);
+    addAndMakeVisible (*knobBlend);
+    addAndMakeVisible (*knobOutput);
     addAndMakeVisible (*knobLow);
     addAndMakeVisible (*knobMid);
     addAndMakeVisible (*knobHigh);
-    addAndMakeVisible (*knobOutput);
-    addAndMakeVisible (*knobBlend);
     addAndMakeVisible (*toggleAutoGain);
-    addAndMakeVisible (recalibrateButton);
-// Restore knob positions from current processor state
-knobInhibition->setValue (processor.paramInhibition.load());
-knobReach->setValue      (processor.paramReach.load());
-knobSpeed->setValue      (processor.paramSpeed.load());
-knobDepth->setValue      (processor.paramDepth.load());
-knobLow->setValue        (juce::jmap (processor.paramLowShelf.load(),  -6.0f, 6.0f, 0.0f, 1.0f));
-knobMid->setValue        (juce::jmap (processor.paramMidBell.load(),   -6.0f, 6.0f, 0.0f, 1.0f));
-knobHigh->setValue       (juce::jmap (processor.paramHighShelf.load(), -6.0f, 6.0f, 0.0f, 1.0f));
-knobOutput->setValue     (processor.paramOutputTrim.load());
-knobBlend->setValue      (processor.paramBlend.load());
-toggleAutoGain->setState (processor.paramAutoGain.load());
+    addAndMakeVisible (*ledClip);
+    addAndMakeVisible (calibrateButton);
+
     startTimerHz (30);
     setSize (PLUGIN_W, PLUGIN_H);
 }
@@ -176,34 +146,45 @@ void CochleaAudioProcessorEditor::paint (juce::Graphics& g)
                      backgroundImage.getWidth(),
                      backgroundImage.getHeight());
     else
-        g.fillAll (juce::Colour (0xff0d0c0b));
+        g.fillAll (juce::Colour (0xff0a0c10));
 
+    // Calibration status
     bool calibrating = processor.erbProcessor.isCalibrating;
-    g.setFont (juce::Font (juce::FontOptions (11.0f)));
-    g.setColour (calibrating ? juce::Colour (0xffEF9F27)
-                             : juce::Colour (0xff639922));
-    g.drawText (calibrating ? "CALIBRATING..." : "Calibrated",
-                PLUGIN_W - 130, 50, 110, 16,
-                juce::Justification::centred);
+    if (calibrating)
+    {
+        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setColour (juce::Colour (0xffb08030));
+        g.drawText ("CALIBRATING...",
+                    PLUGIN_W - 200, 26, 140, 14,
+                    juce::Justification::centredRight);
+    }
+
+    // Clip LED — light up if output RMS is very high
+    bool clip = processor.debugOutputRMS.load() > 0.95f;
+    ledClip->setLit (clip);
 }
 
 void CochleaAudioProcessorEditor::resized()
 {
     display.setBounds (DISP_X, DISP_Y, DISP_W, DISP_H);
-    dotRow->setBounds (DISP_X, DOT_Y,  DISP_W, DOT_H);
 
-    knobInhibition->setBounds (KX_INH - MAIN_KSZ/2, KY_MAIN - MAIN_KSZ/2, MAIN_KSZ, MAIN_KSZ);
-    knobReach->setBounds      (KX_REA - MAIN_KSZ/2, KY_MAIN - MAIN_KSZ/2, MAIN_KSZ, MAIN_KSZ);
-    knobSpeed->setBounds      (KX_SPE - MAIN_KSZ/2, KY_MAIN - MAIN_KSZ/2, MAIN_KSZ, MAIN_KSZ);
-    knobDepth->setBounds      (KX_DEP - MAIN_KSZ/2, KY_MAIN - MAIN_KSZ/2, MAIN_KSZ, MAIN_KSZ);
+    auto place = [&] (juce::Component& c, int cx, int cy, int w, int h) {
+        c.setBounds (cx - w/2, cy - h/2, w, h);
+    };
 
-    knobLow->setBounds  (KX_LOW  - EQ_KSZ/2, KY_EQ - EQ_KSZ/2, EQ_KSZ, EQ_KSZ);
-    knobMid->setBounds  (KX_MID  - EQ_KSZ/2, KY_EQ - EQ_KSZ/2, EQ_KSZ, EQ_KSZ);
-    knobHigh->setBounds (KX_HIGH - EQ_KSZ/2, KY_EQ - EQ_KSZ/2, EQ_KSZ, EQ_KSZ);
+    place (*knobInhibition, KX_INH, KY_MAIN, MK, MK);
+    place (*knobReach,      KX_REA, KY_MAIN, MK, MK);
+    place (*knobSpeed,      KX_SPE, KY_MAIN, MK, MK);
+    place (*knobDepth,      KX_DEP, KY_MAIN, MK, MK);
+    place (*knobBlend,      KX_BLE, KY_BLE,  MK, MK);
+    place (*knobOutput,     KX_OUT, KY_OUT,  MK, MK);
 
-    toggleAutoGain->setBounds (KX_AUTOGAIN - TOG_W/2, KY_NEW - TOG_H/2, TOG_W, TOG_H);
-    knobOutput->setBounds     (KX_OUTPUT   - SM_KSZ/2, KY_NEW - SM_KSZ/2, SM_KSZ, SM_KSZ);
-    knobBlend->setBounds      (KX_BLEND    - SM_KSZ/2, KY_NEW - SM_KSZ/2, SM_KSZ, SM_KSZ);
+    place (*knobLow,  KX_LOW, KY_EQ, EK, EK);
+    place (*knobMid,  KX_MID, KY_EQ, EK, EK);
+    place (*knobHigh, KX_HIG, KY_EQ, EK, EK);
 
-    recalibrateButton.setBounds (PLUGIN_W - 130, 24, 110, 22);
+    place (*toggleAutoGain, KX_TOG, KY_TOG, TW, TH);
+    place (*ledClip,        KX_LED, KY_LED, LW, LH);
+
+    calibrateButton.setBounds (PLUGIN_W - 148, 22, 110, 20);
 }

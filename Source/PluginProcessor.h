@@ -29,11 +29,12 @@ public:
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
-void setStateInformation (const void* data, int sizeInBytes) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
 
     static constexpr int fftOrder = 11;
     static constexpr int fftSize  = 1 << fftOrder;
     static constexpr int hopSize  = fftSize / 2;
+    static constexpr int maxChannels = 2;
 
     juce::AbstractFifo abstractFifo { 1 << 15 };
     juce::AudioBuffer<float> audioFifo;
@@ -63,7 +64,7 @@ void setStateInformation (const void* data, int sizeInBytes) override;
     std::atomic<float> paramBlend      { 1.0f };
     std::atomic<float> paramOutputTrim { 0.5f };
     std::atomic<bool>  paramAutoGain   { true };
-    std::atomic<bool> requestCalibration { true };
+    std::atomic<bool>  requestCalibration { true };
 
     int getLatencySamples() const { return fftSize; }
 
@@ -71,28 +72,32 @@ private:
     juce::dsp::FFT                      forwardFFT;
     juce::dsp::WindowingFunction<float> analysisWindow;
 
-    std::vector<float> inputRingBuffer;
+    // Number of channels actually being processed (1 = mono host, 2 = stereo)
+    int activeChannels = 2;
+
+    // Per-channel audio state. Detection is shared (stereo-linked), audio is not.
+    std::array<std::vector<float>, maxChannels> inputRingBuffer;
+    std::array<std::vector<float>, maxChannels> outputAccumulator;
+    std::array<std::vector<float>, maxChannels> dryDelayBuffer;
+    std::array<std::array<float, fftSize * 2>, maxChannels> fftWorkBuffer;
+
     int inputRingWritePos     = 0;
     int samplesUntilNextFrame = 0;
+    int outputReadPos         = 0;
+    int dryDelayWritePos      = 0;
 
-    std::vector<float> outputAccumulator;
-    int outputReadPos = 0;
-
-    // Dry delay buffer for latency-aligned parallel blend
-    std::vector<float> dryDelayBuffer;
-    int dryDelayWritePos = 0;
-
-    std::array<float, fftSize * 2> fftWorkBuffer;
+    // Shared detection / gain data (identical gains are applied to every channel)
     std::array<float, ErbBandProcessor::numBands> gainPerBand;
+    std::array<float, fftSize / 2> magnitudes;
+    std::array<float, fftSize / 2> binGains;
 
-    std::vector<float> monoMix;
-    std::vector<float> frameBuffer;
+    std::vector<float> monoMix;   // used for input RMS meter and UI FIFO only
 
     int  fifoIndex         = 0;
     bool nextFFTBlockReady = false;
 
     void processFrame();
-    void applyGainToSpectrum();
+    void computeBinGains();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaAudioProcessor)
 };

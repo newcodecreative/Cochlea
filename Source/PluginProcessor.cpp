@@ -8,8 +8,10 @@ CochleaAudioProcessor::CochleaAudioProcessor()
       forwardFFT      (fftOrder),
       analysisWindow  (fftSize, juce::dsp::WindowingFunction<float>::hann, false)
 {
-    fftWorkBuffer.fill (0.0f);
-    gainPerBand.fill   (1.0f);
+    for (auto& w : fftWorkBuffer) w.fill (0.0f);
+    gainPerBand.fill (1.0f);
+    magnitudes.fill  (0.0f);
+    binGains.fill    (1.0f);
 
     for (auto& g : bandGains)     g.store (1.0f);
     for (auto& e : bandEnvelopes) e.store (0.0f);
@@ -24,23 +26,26 @@ void CochleaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     abstractFifo.setTotalSize (fifoSize);
     audioFifo.clear();
 
-    monoMix.assign (samplesPerBlock * 2, 0.0f);
+    monoMix.assign ((size_t) samplesPerBlock * 2, 0.0f);
 
-    inputRingBuffer.assign (fftSize, 0.0f);
-    inputRingWritePos      = 0;
-    samplesUntilNextFrame  = hopSize;
+    for (int ch = 0; ch < maxChannels; ++ch)
+    {
+        inputRingBuffer[ch].assign (fftSize, 0.0f);
+        outputAccumulator[ch].assign ((size_t) fftSize + (size_t) samplesPerBlock, 0.0f);
+        dryDelayBuffer[ch].assign (fftSize, 0.0f);
+        fftWorkBuffer[ch].fill (0.0f);
+    }
 
-    outputAccumulator.assign (fftSize + samplesPerBlock, 0.0f);
-    outputReadPos = 0;
-    dryDelayBuffer.assign (fftSize * 2, 0.0f);
-dryDelayWritePos = 0;
+    inputRingWritePos     = 0;
+    samplesUntilNextFrame = hopSize;
+    outputReadPos         = 0;
+    dryDelayWritePos      = 0;
 
-    frameBuffer.assign (fftSize, 0.0f);
-
-    fftWorkBuffer.fill (0.0f);
-    gainPerBand.fill   (1.0f);
-    fifoIndex          = 0;
-    nextFFTBlockReady  = false;
+    gainPerBand.fill (1.0f);
+    magnitudes.fill  (0.0f);
+    binGains.fill    (1.0f);
+    fifoIndex         = 0;
+    nextFFTBlockReady = false;
 
     erbProcessor.prepare (sampleRate, fftSize);
 
@@ -65,119 +70,139 @@ bool CochleaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 }
 
 void CochleaAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
-    juce::MidiBuffer& midiMessages)
+                                          juce::MidiBuffer& midiMessages)
 {
-juce::ignoreUnused (midiMessages);
-juce::ScopedNoDenormals noDenormals;
+    juce::ignoreUnused (midiMessages);
+    juce::ScopedNoDenormals noDenormals;
 
-for (int i = getTotalNumInputChannels(); i < getTotalNumOutputChannels(); ++i)
-buffer.clear (i, 0, buffer.getNumSamples());
+    for (int i = getTotalNumInputChannels(); i < getTotalNumOutputChannels(); ++i)
+        buffer.clear (i, 0, buffer.getNumSamples());
 
-int numChannels = buffer.getNumChannels();
-int numSamples  = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples  = buffer.getNumSamples();
+    activeChannels = juce::jlimit (1, maxChannels, numChannels);
 
-// Mix to mono
-std::fill (monoMix.begin(), monoMix.begin() + numSamples, 0.0f);
-for (int ch = 0; ch < numChannels; ++ch)
-{
-auto* src = buffer.getReadPointer (ch);
-for (int i = 0; i < numSamples; ++i)
-monoMix[i] += src[i];
-}
-if (numChannels > 1)
-for (int i = 0; i < numSamples; ++i)
-monoMix[i] /= float (numChannels);
+    if ((int) monoMix.size() < numSamples)
+        monoMix.resize ((size_t) numSamples, 0.0f);
 
-float inputRMS = 0.0f;
-for (int i = 0; i < numSamples; ++i)
-inputRMS += monoMix[i] * monoMix[i];
-inputRMS = std::sqrt (inputRMS / float (numSamples));
-debugInputRMS.store (inputRMS);
+    // Mono sum: used only for the input meter and UI FIFO (detection is done in processFrame)
+    std::fill (monoMix.begin(), monoMix.begin() + numSamples, 0.0f);
+    for (int ch = 0; ch < activeChannels; ++ch)
+    {
+        auto* src = buffer.getReadPointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+            monoMix[(size_t) i] += src[i];
+    }
+    if (activeChannels > 1)
+        for (int i = 0; i < numSamples; ++i)
+            monoMix[(size_t) i] /= float (activeChannels);
 
-// Push into UI FIFO
-int samplesToWrite = juce::jmin (numSamples, abstractFifo.getFreeSpace());
-if (samplesToWrite > 0)
-{
-int start1, size1, start2, size2;
-abstractFifo.prepareToWrite (samplesToWrite, start1, size1, start2, size2);
-if (size1 > 0) audioFifo.copyFrom (0, start1, monoMix.data(), size1);
-if (size2 > 0) audioFifo.copyFrom (0, start2, monoMix.data() + size1, size2);
-abstractFifo.finishedWrite (size1 + size2);
-}
+    float inputRMS = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+        inputRMS += monoMix[(size_t) i] * monoMix[(size_t) i];
+    inputRMS = std::sqrt (inputRMS / float (juce::jmax (1, numSamples)));
+    debugInputRMS.store (inputRMS);
 
-// STFT processing loop — also writes dry samples into delay buffer
-for (int i = 0; i < numSamples; ++i)
-{
-// Write dry sample into delay buffer (all channels store same mono mix)
-for (int ch = 0; ch < numChannels; ++ch)
-dryDelayBuffer[ch * fftSize + dryDelayWritePos] = monoMix[i];
+    // Push into UI FIFO
+    int samplesToWrite = juce::jmin (numSamples, abstractFifo.getFreeSpace());
+    if (samplesToWrite > 0)
+    {
+        int start1, size1, start2, size2;
+        abstractFifo.prepareToWrite (samplesToWrite, start1, size1, start2, size2);
+        if (size1 > 0) audioFifo.copyFrom (0, start1, monoMix.data(), size1);
+        if (size2 > 0) audioFifo.copyFrom (0, start2, monoMix.data() + size1, size2);
+        abstractFifo.finishedWrite (size1 + size2);
+    }
 
-inputRingBuffer[inputRingWritePos] = monoMix[i];
-inputRingWritePos = (inputRingWritePos + 1) % fftSize;
+    const int accumSize = (int) outputAccumulator[0].size();
 
---samplesUntilNextFrame;
-if (samplesUntilNextFrame == 0)
-{
-samplesUntilNextFrame = hopSize;
-processFrame();
-}
+    // STFT loop. Each channel keeps its own ring, accumulator and dry delay.
+    for (int i = 0; i < numSamples; ++i)
+    {
+        // Capture inputs first (we overwrite the buffer with output at the end of the iteration)
+        float inSample[maxChannels] = { 0.0f, 0.0f };
+        for (int ch = 0; ch < activeChannels; ++ch)
+        {
+            inSample[ch] = buffer.getReadPointer (ch)[i];
+            dryDelayBuffer[(size_t) ch][(size_t) dryDelayWritePos] = inSample[ch];
+            inputRingBuffer[(size_t) ch][(size_t) inputRingWritePos] = inSample[ch];
+        }
+        inputRingWritePos = (inputRingWritePos + 1) % fftSize;
 
-float outSample = outputAccumulator[outputReadPos];
-outputAccumulator[outputReadPos] = 0.0f;
-outputReadPos = (outputReadPos + 1) % (int) outputAccumulator.size();
+        --samplesUntilNextFrame;
+        if (samplesUntilNextFrame == 0)
+        {
+            samplesUntilNextFrame = hopSize;
+            processFrame();
+        }
 
-// Read delayed dry sample — fftSize samples behind write position
-// This aligns the dry signal with the latency of the wet STFT output
-int delayReadPos = (dryDelayWritePos + 1) % fftSize;
+        float outSample[maxChannels] = { 0.0f, 0.0f };
+        for (int ch = 0; ch < activeChannels; ++ch)
+        {
+            outSample[ch] = outputAccumulator[(size_t) ch][(size_t) outputReadPos];
+            outputAccumulator[(size_t) ch][(size_t) outputReadPos] = 0.0f;
+        }
+        outputReadPos = (outputReadPos + 1) % accumSize;
 
-dryDelayWritePos = (dryDelayWritePos + 1) % fftSize;
+        // Dry sample delayed to line up with the latency of the wet STFT output
+        const int delayReadPos = (dryDelayWritePos + 1) % fftSize;
+        dryDelayWritePos = (dryDelayWritePos + 1) % fftSize;
 
-// Blend dry (latency-compensated) with wet, apply output trim
-float blend    = paramBlend.load();
-float trimGain = juce::Decibels::decibelsToGain (
-juce::jmap (paramOutputTrim.load(),
-  0.0f, 1.0f, -12.0f, 12.0f));
+        const float blend    = paramBlend.load();
+        const float trimGain = juce::Decibels::decibelsToGain (
+            juce::jmap (paramOutputTrim.load(), 0.0f, 1.0f, -12.0f, 12.0f));
 
-for (int ch = 0; ch < numChannels; ++ch)
-{
-float dry = dryDelayBuffer[ch * fftSize + delayReadPos];
-float wet = outSample;
-buffer.getWritePointer (ch)[i] = (dry * (1.0f - blend) + wet * blend) * trimGain;
-}
-}
+        for (int ch = 0; ch < activeChannels; ++ch)
+        {
+            const float dry = dryDelayBuffer[(size_t) ch][(size_t) delayReadPos];
+            const float wet = outSample[ch];
+            buffer.getWritePointer (ch)[i] = (dry * (1.0f - blend) + wet * blend) * trimGain;
+        }
+    }
 
-float outputRMS = 0.0f;
-for (int i = 0; i < numSamples; ++i)
-outputRMS += buffer.getSample (0, i) * buffer.getSample (0, i);
-outputRMS = std::sqrt (outputRMS / float (numSamples));
-debugOutputRMS.store (outputRMS);
+    float outputRMS = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+        outputRMS += buffer.getSample (0, i) * buffer.getSample (0, i);
+    outputRMS = std::sqrt (outputRMS / float (juce::jmax (1, numSamples)));
+    debugOutputRMS.store (outputRMS);
 }
 
 void CochleaAudioProcessor::processFrame()
 {
-    for (int n = 0; n < fftSize; ++n)
+    const int numBins = fftSize / 2;
+
+    // 1. Forward FFT of each channel
+    for (int ch = 0; ch < activeChannels; ++ch)
     {
-        int readPos = (inputRingWritePos + n) % fftSize;
-        frameBuffer[n] = inputRingBuffer[readPos];
+        auto& work = fftWorkBuffer[(size_t) ch];
+        std::fill (work.begin(), work.end(), 0.0f);
+
+        const auto& ring = inputRingBuffer[(size_t) ch];
+        for (int n = 0; n < fftSize; ++n)
+            work[(size_t) n] = ring[(size_t) ((inputRingWritePos + n) % fftSize)];
+
+        analysisWindow.multiplyWithWindowingTable (work.data(), fftSize);
+        forwardFFT.performRealOnlyForwardTransform (work.data(), true);
     }
 
-    std::fill (fftWorkBuffer.begin(), fftWorkBuffer.end(), 0.0f);
-    for (int n = 0; n < fftSize; ++n)
-        fftWorkBuffer[n] = frameBuffer[n];
-
-    analysisWindow.multiplyWithWindowingTable (fftWorkBuffer.data(), fftSize);
-
-    forwardFFT.performRealOnlyForwardTransform (fftWorkBuffer.data(), true);
-
-    static thread_local std::array<float, fftSize / 2> magnitudes;
-    for (int bin = 0; bin < fftSize / 2; ++bin)
+    // 2. Shared detection spectrum = FFT of the mono mix (FFT is linear, so this is the
+    //    average of the channel spectra, identical to the old summed-to-mono analysis)
+    const float invCh = 1.0f / float (activeChannels);
+    for (int bin = 0; bin < numBins; ++bin)
     {
-        float re = fftWorkBuffer[bin * 2];
-        float im = fftWorkBuffer[bin * 2 + 1];
-        magnitudes[bin] = std::sqrt (re * re + im * im);
+        float re = 0.0f, im = 0.0f;
+        for (int ch = 0; ch < activeChannels; ++ch)
+        {
+            re += fftWorkBuffer[(size_t) ch][(size_t) (bin * 2)];
+            im += fftWorkBuffer[(size_t) ch][(size_t) (bin * 2 + 1)];
+        }
+        re *= invCh;
+        im *= invCh;
+        magnitudes[(size_t) bin] = std::sqrt (re * re + im * im);
     }
+
     if (requestCalibration.exchange (false))
-    erbProcessor.startCalibration();
+        erbProcessor.startCalibration();
 
     erbProcessor.process (
         magnitudes.data(),
@@ -193,45 +218,55 @@ void CochleaAudioProcessor::processFrame()
 
     for (int n = 0; n < ErbBandProcessor::numBands; ++n)
     {
-        bandGains[n].store     (gainPerBand[n]);
-        bandEnvelopes[n].store (erbProcessor.getEnvelope (n));
+        bandGains[(size_t) n].store     (gainPerBand[(size_t) n]);
+        bandEnvelopes[(size_t) n].store (erbProcessor.getEnvelope (n));
     }
 
-    applyGainToSpectrum();
-
-    forwardFFT.performRealOnlyInverseTransform (fftWorkBuffer.data());
+    // 3. One gain curve, applied identically to every channel (preserves stereo image)
+    computeBinGains();
 
     const float overlapAddNorm = (2.0f / 1.5f) * std::sqrt (2.0f);
+    const int accumSize = (int) outputAccumulator[0].size();
 
-    for (int n = 0; n < fftSize; ++n)
+    for (int ch = 0; ch < activeChannels; ++ch)
     {
-        int writePos = (outputReadPos + n) % (int) outputAccumulator.size();
-        outputAccumulator[writePos] += fftWorkBuffer[n] * overlapAddNorm;
+        auto& work = fftWorkBuffer[(size_t) ch];
+
+        for (int bin = 0; bin < numBins; ++bin)
+        {
+            work[(size_t) (bin * 2)]     *= binGains[(size_t) bin];
+            work[(size_t) (bin * 2 + 1)] *= binGains[(size_t) bin];
+        }
+
+        forwardFFT.performRealOnlyInverseTransform (work.data());
+
+        auto& accum = outputAccumulator[(size_t) ch];
+        for (int n = 0; n < fftSize; ++n)
+        {
+            int writePos = (outputReadPos + n) % accumSize;
+            accum[(size_t) writePos] += work[(size_t) n] * overlapAddNorm;
+        }
     }
 }
 
-void CochleaAudioProcessor::applyGainToSpectrum()
+void CochleaAudioProcessor::computeBinGains()
 {
-    int numBins = fftSize / 2;
+    const int numBins = fftSize / 2;
 
-    static thread_local std::array<float, fftSize / 2> binGains;
-
-    // Output EQ — three independent bands, design choice (not biologically derived)
-    // Applied after lateral inhibition processing, fully independent of that gain chain
-    float lowGainDB  = paramLowShelf.load();
-    float midGainDB  = paramMidBell.load();
-    float highGainDB = paramHighShelf.load();
-
-    float lowGainLin  = juce::Decibels::decibelsToGain (lowGainDB);
-    float midGainLin  = juce::Decibels::decibelsToGain (midGainDB);
-    float highGainLin = juce::Decibels::decibelsToGain (highGainDB);
+    // Output EQ: three independent bands, design choice (not biologically derived).
+    // Applied after lateral inhibition, independent of that gain chain.
+    float lowGainLin  = juce::Decibels::decibelsToGain (paramLowShelf.load());
+    float midGainLin  = juce::Decibels::decibelsToGain (paramMidBell.load());
+    float highGainLin = juce::Decibels::decibelsToGain (paramHighShelf.load());
 
     constexpr float lowCornerHz  = 300.0f;
     constexpr float lowWidthHz   = 150.0f;
     constexpr float midCenterHz  = 1200.0f;
-    constexpr float midQOctaves  = 1.2f; // bandwidth in octaves
+    constexpr float midQOctaves  = 1.2f;
     constexpr float highCornerHz = 6000.0f;
     constexpr float highWidthHz  = 2000.0f;
+
+    const bool autoGain = paramAutoGain.load();
 
     for (int bin = 0; bin < numBins; ++bin)
     {
@@ -258,43 +293,32 @@ void CochleaAudioProcessor::applyGainToSpectrum()
         t = juce::jlimit (0.0f, 1.0f, t);
 
         float makeup = 1.0f;
-if (paramAutoGain.load())
-{
-    float lowerMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (lowerBand));
-    float upperMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (upperBand));
-    makeup = lowerMakeup * (1.0f - t) + upperMakeup * t;
-    makeup = juce::jlimit (1.0f, 4.0f, makeup);
-}
+        if (autoGain)
+        {
+            float lowerMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (lowerBand));
+            float upperMakeup = 1.0f / juce::jmax (0.1f, erbProcessor.getAverageGain (upperBand));
+            makeup = lowerMakeup * (1.0f - t) + upperMakeup * t;
+            makeup = juce::jlimit (1.0f, 4.0f, makeup);
+        }
 
-        float gain = gainPerBand[lowerBand] * (1.0f - t) + gainPerBand[upperBand] * t;
+        float gain = gainPerBand[(size_t) lowerBand] * (1.0f - t)
+                   + gainPerBand[(size_t) upperBand] * t;
 
-        // --- Low shelf ---
         float lowShelfT = juce::jlimit (0.0f, 1.0f,
                            (lowCornerHz + lowWidthHz - binHz) / (2.0f * lowWidthHz));
         float lowShelfGain = 1.0f + (lowGainLin - 1.0f) * lowShelfT;
 
-        // --- Mid bell --- (Gaussian-shaped in log-frequency space)
         float logRatio = std::log2 (juce::jmax (binHz, 1.0f) / midCenterHz);
         float midBellT = std::exp (-(logRatio * logRatio) / (2.0f * midQOctaves * midQOctaves));
         float midBellGain = 1.0f + (midGainLin - 1.0f) * midBellT;
 
-        // --- High shelf ---
         float highShelfT = juce::jlimit (0.0f, 1.0f,
                             (binHz - (highCornerHz - highWidthHz)) / (2.0f * highWidthHz));
         float highShelfGain = 1.0f + (highGainLin - 1.0f) * highShelfT;
 
-        binGains[bin] = gain * makeup * lowShelfGain * midBellGain * highShelfGain;
-    }
-
-    for (int bin = 0; bin < numBins; ++bin)
-    {
-        fftWorkBuffer[bin * 2]     *= binGains[bin];
-        fftWorkBuffer[bin * 2 + 1] *= binGains[bin];
+        binGains[(size_t) bin] = gain * makeup * lowShelfGain * midBellGain * highShelfGain;
     }
 }
-
-
-
 
 juce::AudioProcessorEditor* CochleaAudioProcessor::createEditor()
 {

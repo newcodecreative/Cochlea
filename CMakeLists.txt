@@ -25,13 +25,11 @@ juce_add_plugin(COCHLEA
 
 juce_add_binary_data(CochleaData
     SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/COCHLEA_BG.jpg
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Main_Knob.png
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Mix_Knob.png
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/dot_off.png
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/dot_on.png
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/autogain_off.png
-        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/autogain_on.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/COCHLEA_BG_V2.jpg
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Knob-103-150pix-Filmstrip.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Button-O-F1-Filmstrip.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/CLIP_INDICATOR_ON.png
+        ${CMAKE_CURRENT_SOURCE_DIR}/Assets/CLIP_INDICATOR_OFF.png
 )
 
 target_sources(COCHLEA

@@ -4,126 +4,35 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-class CochleaDisplay : public juce::Component, private juce::Timer
-{
-public:
-    CochleaDisplay (CochleaAudioProcessor& p) : processor (p)
-    {
-        startTimerHz (60);
-    }
-    ~CochleaDisplay() override { stopTimer(); }
-
-    void paint (juce::Graphics& g) override
-    {
-        const int   NUM  = ErbBandProcessor::numBands;
-        const float W    = (float) getWidth();
-        const float H    = (float) getHeight();
-        const float gap  = 2.5f;
-        const float bw   = (W - (NUM - 1) * gap) / float (NUM);
-
-        const juce::Colour tealDark  = juce::Colour (0xff357c8d).darker  (0.3f);
-        const juce::Colour tealLight = juce::Colour (0xff357c8d).brighter (0.2f);
-        const juce::Colour orange    = juce::Colour (0xffa33f1c);
-
-        juce::Path baseline;
-        for (int i = 0; i < NUM; i++)
-        {
-            float x = i * (bw + gap) + bw * 0.5f;
-            float y = H - processor.bandEnvelopes[i].load() * (H - 8) * 0.28f - 4.0f;
-            if (i == 0) baseline.startNewSubPath (x, y);
-            else        baseline.lineTo (x, y);
-        }
-        g.setColour (juce::Colour (0xff1a1a18));
-        g.strokePath (baseline, juce::PathStrokeType (1.5f));
-
-        for (int i = 0; i < NUM; i++)
-        {
-            float x      = i * (bw + gap);
-            float envH   = processor.bandEnvelopes[i].load() * (H - 6.0f);
-            float gain   = processor.bandGains[i].load();
-            float gainDB = juce::Decibels::gainToDecibels (juce::jlimit (0.001f, 1.0f, gain));
-            float grNorm = juce::jlimit (0.0f, 1.0f, gainDB / -24.0f);
-            float supH   = grNorm * (H - 6.0f) * 0.42f;
-            float t      = float (i) / float (NUM - 1);
-
-            if (envH > 1.0f)
-            {
-                juce::Colour bandColor = tealDark.interpolatedWith (tealLight, t);
-                juce::ColourGradient tg (
-                    bandColor.withAlpha (0.0f),  x, H,
-                    bandColor.withAlpha (0.92f), x, H - envH, false);
-                tg.addColour (0.45, bandColor.withAlpha (0.28f));
-                g.setGradientFill (tg);
-                g.fillRect (x, H - envH, bw, envH);
-            }
-
-            if (supH > 1.0f)
-            {
-                juce::ColourGradient og (
-                    orange.withAlpha (0.0f),  x, 0.0f,
-                    orange.withAlpha (0.90f), x, supH, false);
-                og.addColour (0.45, orange.withAlpha (0.28f));
-                g.setGradientFill (og);
-                g.fillRect (x, 0.0f, bw, supH);
-            }
-        }
-    }
-
-    void resized() override {}
-
-private:
-    void timerCallback() override { repaint(); }
-    CochleaAudioProcessor& processor;
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaDisplay)
-};
-
-//==============================================================================
 class CochleaKnob : public juce::Component
 {
 public:
-    CochleaKnob (const juce::Image& knobImg, juce::Colour arcColor, float initialVal = 0.5f)
-        : image (knobImg), color (arcColor), value (initialVal)
+    CochleaKnob (const juce::Image& filmstrip, int numFrames,
+                 int frameW, int frameH, float initialVal = 0.5f)
+        : strip (filmstrip), frames (numFrames),
+          fw (frameW), fh (frameH), value (initialVal)
     {
         setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     }
 
     void paint (juce::Graphics& g) override
     {
-        const float w = (float) getWidth();
-        const float h = (float) getHeight();
-
-        const float minAngle = juce::MathConstants<float>::pi * 0.75f;
-        const float maxAngle = juce::MathConstants<float>::pi * 2.25f;
-        const float angle    = minAngle + value * (maxAngle - minAngle)
-                               - juce::MathConstants<float>::pi;
-
-        juce::AffineTransform t =
-            juce::AffineTransform::rotation (angle, w * 0.5f, h * 0.5f);
-        g.drawImageTransformed (image, t, false);
-
-        const float cx    = w * 0.5f;
-        const float cy    = h * 0.5f;
-        const float r     = w * 0.48f;
-        const float start = juce::MathConstants<float>::pi * 0.75f;
-        const float end   = start + value * (juce::MathConstants<float>::pi * 1.5f);
-
-        juce::Path arc;
-        arc.addArc (cx - r, cy - r, r * 2.0f, r * 2.0f, start, end, true);
-        g.setColour (color);
-        g.strokePath (arc, juce::PathStrokeType (2.0f,
-            juce::PathStrokeType::curved,
-            juce::PathStrokeType::rounded));
+        int frame = juce::jlimit (0, frames - 1, (int)(value * (frames - 1)));
+        g.drawImage (strip, 0, 0, getWidth(), getHeight(),
+                     0, frame * fh, fw, fh);
     }
+
+    void resized() override {}
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        dragStartY   = e.getScreenY();
+        dragStartY   = (float) e.getScreenY();
         dragStartVal = value;
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        float delta = (dragStartY - e.getScreenY()) / 200.0f;
+        float delta = (dragStartY - (float) e.getScreenY()) / 180.0f;
         value = juce::jlimit (0.0f, 1.0f, dragStartVal + delta);
         repaint();
         if (onValueChange) onValueChange (value);
@@ -135,8 +44,8 @@ public:
     std::function<void(float)> onValueChange;
 
 private:
-    juce::Image  image;
-    juce::Colour color;
+    juce::Image strip;
+    int   frames, fw, fh;
     float value        = 0.5f;
     float dragStartY   = 0.0f;
     float dragStartVal = 0.5f;
@@ -147,16 +56,18 @@ private:
 class CochleaToggle : public juce::Component
 {
 public:
-    CochleaToggle (const juce::Image& offImg, const juce::Image& onImg, bool initialState = true)
-        : imageOff (offImg), imageOn (onImg), state (initialState) {}
+    CochleaToggle (const juce::Image& filmstrip, int frameW, int frameH,
+                   bool initialState = true)
+        : strip (filmstrip), fw (frameW), fh (frameH), state (initialState) {}
 
     void paint (juce::Graphics& g) override
     {
-        const juce::Image& img = state ? imageOn : imageOff;
-        g.drawImage (img, 0, 0, getWidth(), getHeight(),
-                     0, 0, img.getWidth(), img.getHeight());
+        int frame = state ? 1 : 0;
+        g.drawImage (strip, 0, 0, getWidth(), getHeight(),
+                     0, frame * fh, fw, fh);
     }
-    void setState (bool s) { state = s; repaint(); }
+
+    void resized() override {}
 
     void mouseDown (const juce::MouseEvent&) override
     {
@@ -166,64 +77,165 @@ public:
     }
 
     bool getState() const { return state; }
+    void setState (bool s) { state = s; repaint(); }
 
     std::function<void(bool)> onStateChange;
 
 private:
-    juce::Image imageOff, imageOn;
+    juce::Image strip;
+    int  fw, fh;
     bool state = true;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaToggle)
 };
 
 //==============================================================================
-class CochleaDotRow : public juce::Component, private juce::Timer
+class CochleaLED : public juce::Component
 {
 public:
-    CochleaDotRow (CochleaAudioProcessor& p,
-                   const juce::Image& offImg,
-                   const juce::Image& onImg)
-        : processor (p), dotOff (offImg), dotOn (onImg)
-    {
-        startTimerHz (60);
-    }
-    ~CochleaDotRow() override { stopTimer(); }
+    CochleaLED (const juce::Image& onImg, const juce::Image& offImg)
+        : imgOn (onImg), imgOff (offImg), lit (false) {}
 
     void paint (juce::Graphics& g) override
     {
-        const int   NUM  = ErbBandProcessor::numBands;
-        const float W    = (float) getWidth();
-        const float H    = (float) getHeight();
-        const float bw   = W / float (NUM);
-        const float dotW = (float) dotOff.getWidth();
-        const float dotH = (float) dotOff.getHeight();
+        const juce::Image& img = lit ? imgOn : imgOff;
+        g.drawImage (img, 0, 0, getWidth(), getHeight(),
+                     0, 0, img.getWidth(), img.getHeight());
+    }
 
-        for (int i = 0; i < NUM; i++)
+    void resized() override {}
+    void setLit (bool l) { if (l != lit) { lit = l; repaint(); } }
+
+private:
+    juce::Image imgOn, imgOff;
+    bool lit;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaLED)
+};
+
+//==============================================================================
+class CochleaDisplay : public juce::Component, private juce::Timer
+{
+public:
+    CochleaDisplay (CochleaAudioProcessor& p) : processor (p)
+    {
+        startTimerHz (60);
+    }
+    ~CochleaDisplay() override { stopTimer(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        const float W      = (float) getWidth();
+        const float H      = (float) getHeight();
+        const float scaleX = W / 700.0f;
+        const float scaleY = H / 800.0f;
+        const float sc     = juce::jmin (scaleX, scaleY);
+
+        const float OCX = (393.0f - 40.0f) * scaleX;
+        const float OCY = (443.0f - 101.0f) * scaleY;
+        const float TCX = (484.0f - 40.0f) * scaleX;
+        const float TCY = (443.0f - 101.0f) * scaleY;
+        const float R   = 271.0f * sc;
+
+        const juce::Colour energyColor = juce::Colour (0xffcf6100);
+        const juce::Colour supColor    = juce::Colour (0xff4092a7);
+
+        // Base circles — always visible, very dim
         {
-            float gain   = processor.bandGains[i].load();
-            float gainDB = juce::Decibels::gainToDecibels (
-                               juce::jlimit (0.001f, 1.0f, gain));
-            bool active  = gainDB < -1.5f;
+            juce::Path oc, tc;
+            oc.addEllipse (OCX - R, OCY - R, R * 2.0f, R * 2.0f);
+            tc.addEllipse (TCX - R, TCY - R, R * 2.0f, R * 2.0f);
+            g.setColour (energyColor.withAlpha (0.12f));
+            g.strokePath (oc, juce::PathStrokeType (0.75f));
+            g.setColour (supColor.withAlpha (0.15f));
+            g.strokePath (tc, juce::PathStrokeType (0.75f));
+        }
 
-            float cx = i * bw + bw * 0.5f;
-            float cy = H * 0.5f;
+        // Orange — clockwise from top
+        if (smoothedEnergy > 0.01f)
+        {
+            const float startAngle = -juce::MathConstants<float>::pi * 0.5f;
+            const float endAngle   = startAngle + smoothedEnergy
+                                     * juce::MathConstants<float>::pi * 2.0f;
+            drawSpeedArc (g, OCX, OCY, R, startAngle, endAngle,
+                          smoothedEnergy, energyColor);
+        }
 
-            const juce::Image& img = active ? dotOn : dotOff;
-            g.drawImage (img,
-                         (int)(cx - dotW * 0.5f),
-                         (int)(cy - dotH * 0.5f),
-                         (int) dotW, (int) dotH,
-                         0, 0,
-                         img.getWidth(), img.getHeight());
+        // Teal — counter-clockwise from top
+        if (smoothedSup > 0.01f)
+        {
+            const float startAngle = -juce::MathConstants<float>::pi * 0.5f;
+            const float endAngle   = startAngle - smoothedSup
+                                     * juce::MathConstants<float>::pi * 2.0f;
+            drawSpeedArc (g, TCX, TCY, R, endAngle, startAngle,
+                          smoothedSup, supColor);
         }
     }
 
     void resized() override {}
 
 private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override
+    {
+        float totalEnv = 0.0f;
+        float totalSup = 0.0f;
+
+        for (int i = 0; i < 32; ++i)
+        {
+            float rawEnv = processor.bandEnvelopes[i].load();
+            float envDB  = juce::Decibels::gainToDecibels (
+                               juce::jlimit (0.0001f, 1.0f, rawEnv));
+            totalEnv += juce::jlimit (0.0f, 1.0f,
+                            juce::jmap (envDB, -50.0f, -5.0f, 0.0f, 1.0f));
+
+            float gain   = processor.bandGains[i].load();
+            float gainDB = juce::Decibels::gainToDecibels (
+                               juce::jlimit (0.001f, 1.0f, gain));
+            totalSup += juce::jlimit (0.0f, 1.0f, gainDB / -24.0f);
+        }
+
+        float targetEnergy = juce::jlimit (0.0f, 1.0f, totalEnv / 32.0f * 2.5f);
+        float targetSup    = juce::jlimit (0.0f, 1.0f, totalSup / 32.0f * 8.0f);
+
+        // Fast attack, slower release — arcs chase signal visibly
+        const float att = 0.25f;
+        const float rel = 0.06f;
+        smoothedEnergy += (targetEnergy > smoothedEnergy ? att : rel)
+                          * (targetEnergy - smoothedEnergy);
+        smoothedSup    += (targetSup > smoothedSup ? att : rel)
+                          * (targetSup - smoothedSup);
+
+        repaint();
+    }
+
+    void drawSpeedArc (juce::Graphics& g,
+                       float cx, float cy, float r,
+                       float startAngle, float endAngle,
+                       float intensity, juce::Colour color)
+    {
+        struct Layer { float width; float alpha; };
+        const Layer layers[] = {
+            { 24.0f, 0.03f },
+            { 14.0f, 0.06f },
+            {  7.0f, 0.12f },
+            {  3.0f, 0.25f },
+            {  1.2f, 0.75f }
+        };
+
+        for (auto& layer : layers)
+        {
+            juce::Path arc;
+            arc.addArc (cx - r, cy - r, r * 2.0f, r * 2.0f,
+                        startAngle, endAngle, true);
+            g.setColour (color.withAlpha (layer.alpha * intensity));
+            g.strokePath (arc, juce::PathStrokeType (layer.width,
+                juce::PathStrokeType::curved,
+                juce::PathStrokeType::rounded));
+        }
+    }
+
     CochleaAudioProcessor& processor;
-    juce::Image dotOff, dotOn;
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaDotRow)
+    float smoothedEnergy = 0.0f;
+    float smoothedSup    = 0.0f;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaDisplay)
 };
 
 //==============================================================================
@@ -243,29 +255,26 @@ private:
     CochleaAudioProcessor& processor;
 
     juce::Image backgroundImage;
-    juce::Image mainKnobImage;
-    juce::Image eqKnobImage;
-    juce::Image smKnobImage;
-    juce::Image dotOffImage;
-    juce::Image dotOnImage;
-    juce::Image autoGainOffImage;
-    juce::Image autoGainOnImage;
+    juce::Image knobFilmstrip;
+    juce::Image buttonFilmstrip;
+    juce::Image ledOnImage;
+    juce::Image ledOffImage;
 
-    CochleaDisplay  display;
-    std::unique_ptr<CochleaDotRow>   dotRow;
-    std::unique_ptr<CochleaToggle>   toggleAutoGain;
+    CochleaDisplay display;
 
-    std::unique_ptr<CochleaKnob> knobInhibition;
-    std::unique_ptr<CochleaKnob> knobReach;
-    std::unique_ptr<CochleaKnob> knobSpeed;
-    std::unique_ptr<CochleaKnob> knobDepth;
-    std::unique_ptr<CochleaKnob> knobLow;
-    std::unique_ptr<CochleaKnob> knobMid;
-    std::unique_ptr<CochleaKnob> knobHigh;
-    std::unique_ptr<CochleaKnob> knobOutput;
-    std::unique_ptr<CochleaKnob> knobBlend;
+    std::unique_ptr<CochleaKnob>   knobInhibition;
+    std::unique_ptr<CochleaKnob>   knobReach;
+    std::unique_ptr<CochleaKnob>   knobSpeed;
+    std::unique_ptr<CochleaKnob>   knobDepth;
+    std::unique_ptr<CochleaKnob>   knobBlend;
+    std::unique_ptr<CochleaKnob>   knobOutput;
+    std::unique_ptr<CochleaKnob>   knobLow;
+    std::unique_ptr<CochleaKnob>   knobMid;
+    std::unique_ptr<CochleaKnob>   knobHigh;
+    std::unique_ptr<CochleaToggle> toggleAutoGain;
+    std::unique_ptr<CochleaLED>    ledClip;
 
-    juce::TextButton recalibrateButton;
+    juce::TextButton calibrateButton;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaAudioProcessorEditor)
 };
