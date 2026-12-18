@@ -112,129 +112,388 @@ private:
 };
 
 //==============================================================================
+// CochleaDisplay: circular before/after spectrum with a frequency dial.
+//   Frequency runs low (bottom) to high (top), mirrored left and right.
+//   Orange = input level per band, teal = output level per band (after Cochlea).
+//   A faint neutral line always follows the output path, so the shape never breaks.
+//   Teal brightens where Cochlea is turning a band down and leaves fading tracers.
+//
+// This component covers the whole editor (875 x 1000 logical); only the dial area
+// responds to the mouse (hover a band, hold the mouse button to solo it).
+// All geometry below is in logical editor pixels (= 2x-asset pixels / 2).
 class CochleaDisplay : public juce::Component, private juce::Timer
 {
 public:
     CochleaDisplay (CochleaAudioProcessor& p) : processor (p)
     {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        inLvl.fill (0.0f);
+        outLvl.fill (0.0f);
+        sup.fill (0.0f);
+        for (auto& h : history) h.fill (kBaseRadius);
         startTimerHz (60);
     }
-    ~CochleaDisplay() override { stopTimer(); }
+    ~CochleaDisplay() override { processor.soloBand.store (-1); stopTimer(); }
 
     void paint (juce::Graphics& g) override
     {
-        const float W      = (float) getWidth();
-        const float H      = (float) getHeight();
-        const float scaleX = W / 700.0f;
-        const float scaleY = H / 800.0f;
-        const float sc     = juce::jmin (scaleX, scaleY);
+        const float cx = kCenterX;
+        const float cy = kCenterY;
+        const float R  = kRingRadius;
 
-        const float OCX = (393.0f - 40.0f) * scaleX;
-        const float OCY = (443.0f - 101.0f) * scaleY;
-        const float TCX = (484.0f - 40.0f) * scaleX;
-        const float TCY = (443.0f - 101.0f) * scaleY;
-        const float R   = 271.0f * sc;
+        const juce::Colour energyColor (0xffcf6100);
+        const juce::Colour supColor    (0xff4092a7);
+        const juce::Colour neutralCol  (0xff8a96a2);
+        const juce::Colour dialCol     (0xff9a4a00);   // darker orange for numbers
 
-        const juce::Colour energyColor = juce::Colour (0xffcf6100);
-        const juce::Colour supColor    = juce::Colour (0xff4092a7);
+        drawDial (g, cx, cy, R, dialCol);
+        drawHover (g, cx, cy, R, energyColor);
 
-        // Base circles — always visible, very dim
+        const Curve rin  = makeCurve (inLvl);
+        const Curve rout = makeCurve (outLvl);
+
+        const auto pin  = makeLoop (rin,  cx, cy, R);
+        const auto pout = makeLoop (rout, cx, cy, R);
+
+        // Gap between input and output: the processing itself
         {
-            juce::Path oc, tc;
-            oc.addEllipse (OCX - R, OCY - R, R * 2.0f, R * 2.0f);
-            tc.addEllipse (TCX - R, TCY - R, R * 2.0f, R * 2.0f);
-            g.setColour (energyColor.withAlpha (0.12f));
-            g.strokePath (oc, juce::PathStrokeType (0.75f));
-            g.setColour (supColor.withAlpha (0.15f));
-            g.strokePath (tc, juce::PathStrokeType (0.75f));
+            juce::Path gap;
+            addLoop (gap, pin);
+            addLoop (gap, pout);
+            gap.setUsingNonZeroWinding (false);
+            g.setColour (supColor.withAlpha (0.16f));
+            g.fillPath (gap);
         }
 
-        // Orange — clockwise from top
-        if (smoothedEnergy > 0.01f)
+        // Tracers: older output shapes fading away
+        for (int k = 0; k < historyCount - 1; ++k)
         {
-            const float startAngle = -juce::MathConstants<float>::pi * 0.5f;
-            const float endAngle   = startAngle + smoothedEnergy
-                                     * juce::MathConstants<float>::pi * 2.0f;
-            drawSpeedArc (g, OCX, OCY, R, startAngle, endAngle,
-                          smoothedEnergy, energyColor);
+            const int idx = (historyHead - historyCount + k + kHistory * 2) % kHistory;
+            const float age = float (historyCount - 1 - k) / float (kHistory);
+            const float a = 0.30f * std::pow (juce::jmax (0.0f, 1.0f - age), 1.6f);
+            juce::Path p;
+            addLoop (p, makeLoop (history[(size_t) idx], cx, cy, R));
+            g.setColour (supColor.withAlpha (a));
+            g.strokePath (p, juce::PathStrokeType (1.0f));
         }
 
-        // Teal — counter-clockwise from top
-        if (smoothedSup > 0.01f)
+        // Resting path: always intact, never disappears
         {
-            const float startAngle = -juce::MathConstants<float>::pi * 0.5f;
-            const float endAngle   = startAngle - smoothedSup
-                                     * juce::MathConstants<float>::pi * 2.0f;
-            drawSpeedArc (g, TCX, TCY, R, endAngle, startAngle,
-                          smoothedSup, supColor);
+            juce::Path p;
+            addLoop (p, pout);
+            g.setColour (neutralCol.withAlpha (0.14f));
+            g.strokePath (p, juce::PathStrokeType (1.0f));
+        }
+
+        // Orange: your signal
+        {
+            juce::Path p;
+            addLoop (p, pin);
+            g.setColour (energyColor.withAlpha (0.06f));
+            g.strokePath (p, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
+            g.setColour (energyColor.withAlpha (0.55f));
+            g.strokePath (p, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
+        }
+
+        // Teal: the output, brighter where Cochlea is turning a band down
+        const int n = (int) pout.size();
+        for (int i = 0; i < n; ++i)
+        {
+            const int j = (i + 1) % n;
+            const float u = (i <= kPts) ? float (i) / float (kPts)
+                                         : float (2 * kPts - i) / float (kPts);
+            const int band = juce::jlimit (0, 31, (int) std::round (u * 31.0f));
+            const float a = juce::jlimit (0.0f, 1.0f, 0.22f + sup[(size_t) band] * 3.5f);
+            g.setColour (supColor.withAlpha (a * 0.12f));
+            g.drawLine (pout[(size_t) i].x, pout[(size_t) i].y,
+                        pout[(size_t) j].x, pout[(size_t) j].y, 5.0f);
+            g.setColour (supColor.withAlpha (a));
+            g.drawLine (pout[(size_t) i].x, pout[(size_t) i].y,
+                        pout[(size_t) j].x, pout[(size_t) j].y, 1.4f);
         }
     }
 
     void resized() override {}
 
+    // ---- Mouse: hover a band, hold to solo it, drag to sweep across bands ----
+    bool hitTest (int x, int y) override
+    {
+        const float dx = (float) x - kCenterX;
+        const float dy = (float) y - kCenterY;
+        return std::sqrt (dx * dx + dy * dy) <= kRingRadius * 1.08f;
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setHover (bandAt (e.position));
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (! soloing) setHover (-1);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const int b = bandAt (e.position);
+        setHover (b);
+        if (b >= 0)
+        {
+            soloing = true;
+            processor.soloBand.store (b);
+            repaint();
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const int b = bandAt (e.position);
+        if (b < 0) return;
+        setHover (b);
+        if (soloing) processor.soloBand.store (b);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        soloing = false;
+        processor.soloBand.store (-1);
+        setHover (hitTest ((int) e.position.x, (int) e.position.y) ? bandAt (e.position) : -1);
+        repaint();
+    }
+
 private:
+    int bandAt (juce::Point<float> p) const
+    {
+        const float dx = p.x - kCenterX;
+        const float dy = p.y - kCenterY;
+        if (std::sqrt (dx * dx + dy * dy) > kRingRadius * 1.08f) return -1;
+        const float phi = std::atan2 (std::abs (dx), dy);          // 0 = bottom, pi = top
+        const float u   = juce::jlimit (0.0f, 1.0f, phi / juce::MathConstants<float>::pi);
+        return juce::jlimit (0, 31, (int) std::round (u * 31.0f));
+    }
+
+    void setHover (int b)
+    {
+        if (b != hoverBand) { hoverBand = b; repaint(); }
+    }
+
+    // Highlight the hovered band (both mirrored sides) and show its frequency
+    void drawHover (juce::Graphics& g, float cx, float cy, float R, juce::Colour col) const
+    {
+        const int b = hoverBand;
+        if (b < 0) return;
+
+        const float pi   = juce::MathConstants<float>::pi;
+        const float phi1 = juce::jmax (0.0f, (float (b) - 0.5f) / 31.0f * pi);
+        const float phi2 = juce::jmin (pi,   (float (b) + 0.5f) / 31.0f * pi);
+
+        juce::Path wedge;
+        wedge.addPieSegment (cx - R, cy - R, R * 2.0f, R * 2.0f, pi - phi2, pi - phi1, 0.35f);
+        wedge.addPieSegment (cx - R, cy - R, R * 2.0f, R * 2.0f, phi1 - pi, phi2 - pi, 0.35f);
+
+        g.setColour (col.withAlpha (soloing ? 0.20f : 0.08f));
+        g.fillPath (wedge);
+
+        const float hz = ErbBandProcessor::bandCenters[(size_t) b];
+        const juce::String freq = hz >= 1000.0f ? juce::String (hz / 1000.0f, 1) + " kHz"
+                                                : juce::String ((int) std::round (hz)) + " Hz";
+
+        g.setFont (juce::Font ("Monaco", 16.0f, juce::Font::plain));
+        g.setColour (col.withAlpha (0.75f));
+        g.drawText (freq, juce::Rectangle<float> (cx - 80.0f, cy - 18.0f, 160.0f, 20.0f),
+                    juce::Justification::centred, false);
+
+        g.setFont (juce::Font ("Monaco", 11.0f, juce::Font::plain));
+        g.setColour (col.withAlpha (soloing ? 0.9f : 0.45f));
+        g.drawText (soloing ? "SOLO" : "HOLD TO SOLO",
+                    juce::Rectangle<float> (cx - 80.0f, cy + 2.0f, 160.0f, 16.0f),
+                    juce::Justification::centred, false);
+    }
+
+    // ---- Geometry (logical editor pixels) ----
+    // Circle center = (878.5, 900) in the 1750 x 2000 asset, halved. X is nudged to line
+    // up with the centre line of the background grid.
+    static constexpr float kCenterX    = 439.25f;
+    static constexpr float kCenterY    = 450.0f;
+    static constexpr float kRingRadius = 320.0f;    // dial ring; numbers sit on it
+    static constexpr float kBaseRadius = 0.40f;     // curve radius (x ring) at level 0
+    static constexpr float kRadiusSpan = 0.52f;     // added radius (x ring) at level 1
+
+    // ---- Level scaling ----
+    // Envelopes are linear FFT magnitudes, so levels are shown in dB, and the dial
+    // shows spectral SHAPE: the average level across bands sits on a steady ring
+    // (kRestLevel) and each band bulges out or dips in from it. This keeps the
+    // shape centered instead of piling up wherever the music is loudest.
+    // The tilt lifts highs / lowers lows (dB per octave, 0 = off) so that normal
+    // music, which is bass-heavy, comes out roughly round.
+    static constexpr float kRangeDB       = 36.0f;  // dB spanned by level 0..1
+    static constexpr float kRestLevel     = 0.55f;  // where the average sits (0..1)
+    static constexpr float kTiltDBPerOct  = 3.0f;
+    static constexpr float kMeanSmoothing = 0.08f;
+
+    static constexpr int kPts     = 128;            // points per half of the loop
+    static constexpr int kHistory = 26;             // tracer length in frames
+
+    using Curve = std::array<float, kPts + 1>;
+
+    static float interpBands (const std::array<float, 32>& a, float u)
+    {
+        const float x = u * 31.0f;
+        const int   i = juce::jlimit (0, 30, (int) std::floor (x));
+        const float f = x - (float) i;
+        const float s = f * f * (3.0f - 2.0f * f);
+        return a[(size_t) i] * (1.0f - s) + a[(size_t) i + 1] * s;
+    }
+
+    static Curve makeCurve (const std::array<float, 32>& lvl)
+    {
+        Curve c;
+        for (int i = 0; i <= kPts; ++i)
+            c[(size_t) i] = kBaseRadius + kRadiusSpan * interpBands (lvl, float (i) / float (kPts));
+        return c;
+    }
+
+    // Closed loop: right side bottom -> top, then left side top -> bottom.
+    static std::vector<juce::Point<float>> makeLoop (const Curve& c, float cx, float cy, float R)
+    {
+        std::vector<juce::Point<float>> pts;
+        pts.reserve ((size_t) kPts * 2);
+        auto pt = [&] (int i, float side)
+        {
+            const float phi = float (i) / float (kPts) * juce::MathConstants<float>::pi;
+            const float r   = c[(size_t) i] * R;
+            return juce::Point<float> (cx + side * r * std::sin (phi), cy + r * std::cos (phi));
+        };
+        for (int i = 0; i <= kPts; ++i)     pts.push_back (pt (i, 1.0f));
+        for (int i = kPts - 1; i >= 1; --i) pts.push_back (pt (i, -1.0f));
+        return pts;
+    }
+
+    static void addLoop (juce::Path& p, const std::vector<juce::Point<float>>& pts)
+    {
+        p.startNewSubPath (pts.front());
+        for (size_t i = 1; i < pts.size(); ++i)
+            p.lineTo (pts[i]);
+        p.closeSubPath();
+    }
+
+    // Position (0 = 20 Hz, 1 = 20 kHz) of a frequency around the dial.
+    static float freqToU (float hz)
+    {
+        const auto& bc = ErbBandProcessor::bandCenters;
+        if (hz <= bc.front()) return 0.0f;
+        if (hz >= bc.back())  return 1.0f;
+        for (size_t i = 0; i + 1 < bc.size(); ++i)
+        {
+            if (hz >= bc[i] && hz <= bc[i + 1])
+            {
+                const float t = (std::log (hz) - std::log (bc[i]))
+                              / (std::log (bc[i + 1]) - std::log (bc[i]));
+                return (float (i) + t) / 31.0f;
+            }
+        }
+        return 1.0f;
+    }
+
+    // Frequency numbers inside the ring, with a small tick at each one.
+    void drawDial (juce::Graphics& g, float cx, float cy, float R, juce::Colour col) const
+    {
+        struct Mark { float hz; const char* text; };
+        static const Mark marks[] = {
+            {    20.0f, "20"  }, {   100.0f, "100" }, {   200.0f, "200" },
+            {   500.0f, "500" }, {  1000.0f, "1k"  }, {  2000.0f, "2k"  },
+            {  5000.0f, "5k"  }, { 10000.0f, "10k" }, { 20000.0f, "20k" }
+        };
+
+        g.setFont (juce::Font ("Monaco", 13.0f, juce::Font::plain));
+
+        for (const auto& m : marks)
+        {
+            const float phi   = freqToU (m.hz) * juce::MathConstants<float>::pi;
+            const float s     = std::sin (phi);
+            const float c     = std::cos (phi);
+            const bool  onAxis = (m.hz <= 20.0f || m.hz >= 20000.0f);
+
+            for (int side = (onAxis ? 0 : -1); side <= 1; side += 2)
+            {
+                const float sx = onAxis ? 0.0f : (float) side * s;
+
+                g.setColour (col.withAlpha (0.28f));
+                g.drawLine (cx + sx * R * 0.945f, cy + c * R * 0.945f,
+                            cx + sx * R * 0.968f, cy + c * R * 0.968f, 1.0f);
+
+                const float tx = cx + sx * R * 0.99f;
+                const float ty = cy + c  * R * 0.99f;
+                g.setColour (col.withAlpha (0.42f));
+                g.drawText (m.text,
+                            juce::Rectangle<float> (tx - 24.0f, ty - 8.0f, 48.0f, 16.0f),
+                            juce::Justification::centred, false);
+
+                if (onAxis) break;
+            }
+        }
+    }
+
     void timerCallback() override
     {
-        float totalEnv = 0.0f;
-        float totalSup = 0.0f;
+        std::array<float, 32> inDB, gainDB;
+        float meanDB = 0.0f;
 
         for (int i = 0; i < 32; ++i)
         {
-            float rawEnv = processor.bandEnvelopes[i].load();
-            float envDB  = juce::Decibels::gainToDecibels (
-                               juce::jlimit (0.0001f, 1.0f, rawEnv));
-            totalEnv += juce::jlimit (0.0f, 1.0f,
-                            juce::jmap (envDB, -50.0f, -5.0f, 0.0f, 1.0f));
+            const float tilt = kTiltDBPerOct
+                             * std::log2 (ErbBandProcessor::bandCenters[(size_t) i] / 1000.0f);
+            inDB[(size_t) i]   = juce::Decibels::gainToDecibels (
+                                     juce::jmax (0.0001f, processor.bandEnvelopes[(size_t) i].load())) + tilt;
+            gainDB[(size_t) i] = juce::Decibels::gainToDecibels (
+                                     juce::jlimit (0.001f, 1.0f, processor.bandGains[(size_t) i].load()));
+            meanDB += inDB[(size_t) i];
+        }
+        meanDB /= 32.0f;
 
-            float gain   = processor.bandGains[i].load();
-            float gainDB = juce::Decibels::gainToDecibels (
-                               juce::jlimit (0.001f, 1.0f, gain));
-            totalSup += juce::jlimit (0.0f, 1.0f, gainDB / -24.0f);
+        if (! meanPrimed) { refDB = meanDB; meanPrimed = true; }
+        refDB += kMeanSmoothing * (meanDB - refDB);
+
+        auto toLevel = [this] (float db)
+        {
+            return juce::jlimit (0.0f, 1.0f, kRestLevel + (db - refDB) / kRangeDB);
+        };
+
+        for (int i = 0; i < 32; ++i)
+        {
+            const float inT  = toLevel (inDB[(size_t) i]);
+            const float outT = toLevel (inDB[(size_t) i] + gainDB[(size_t) i]);
+            const float supT = juce::jlimit (0.0f, 1.0f, gainDB[(size_t) i] / -24.0f);
+
+            auto& in  = inLvl[(size_t) i];
+            auto& out = outLvl[(size_t) i];
+            auto& sp  = sup[(size_t) i];
+
+            in  += (inT  > in  ? 0.5f  : 0.12f) * (inT  - in);
+            out += (outT > out ? 0.4f  : 0.10f) * (outT - out);
+            sp  += (supT > sp  ? 0.35f : 0.08f) * (supT - sp);
         }
 
-        float targetEnergy = juce::jlimit (0.0f, 1.0f, totalEnv / 32.0f * 2.5f);
-        float targetSup    = juce::jlimit (0.0f, 1.0f, totalSup / 32.0f * 8.0f);
-
-        // Fast attack, slower release — arcs chase signal visibly
-        const float att = 0.25f;
-        const float rel = 0.06f;
-        smoothedEnergy += (targetEnergy > smoothedEnergy ? att : rel)
-                          * (targetEnergy - smoothedEnergy);
-        smoothedSup    += (targetSup > smoothedSup ? att : rel)
-                          * (targetSup - smoothedSup);
+        history[(size_t) historyHead] = makeCurve (outLvl);
+        historyHead  = (historyHead + 1) % kHistory;
+        historyCount = juce::jmin (historyCount + 1, kHistory);
 
         repaint();
     }
 
-    void drawSpeedArc (juce::Graphics& g,
-                       float cx, float cy, float r,
-                       float startAngle, float endAngle,
-                       float intensity, juce::Colour color)
-    {
-        struct Layer { float width; float alpha; };
-        const Layer layers[] = {
-            { 24.0f, 0.03f },
-            { 14.0f, 0.06f },
-            {  7.0f, 0.12f },
-            {  3.0f, 0.25f },
-            {  1.2f, 0.75f }
-        };
-
-        for (auto& layer : layers)
-        {
-            juce::Path arc;
-            arc.addArc (cx - r, cy - r, r * 2.0f, r * 2.0f,
-                        startAngle, endAngle, true);
-            g.setColour (color.withAlpha (layer.alpha * intensity));
-            g.strokePath (arc, juce::PathStrokeType (layer.width,
-                juce::PathStrokeType::curved,
-                juce::PathStrokeType::rounded));
-        }
-    }
-
     CochleaAudioProcessor& processor;
-    float smoothedEnergy = 0.0f;
-    float smoothedSup    = 0.0f;
+
+    std::array<float, 32> inLvl, outLvl, sup;
+    std::array<Curve, kHistory> history;
+    int   historyHead  = 0;
+    int   historyCount = 0;
+    float refDB        = 0.0f;
+    int   hoverBand    = -1;
+    bool  soloing      = false;
+    bool  meanPrimed   = false;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CochleaDisplay)
 };
 

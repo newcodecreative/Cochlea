@@ -66,6 +66,10 @@ public:
     std::atomic<bool>  paramAutoGain   { true };
     std::atomic<bool>  requestCalibration { true };
 
+    // Band solo: -1 = off, 0..31 = hear only that band (set by the editor while the
+    // mouse is held on the dial). Never saved with the project.
+    std::atomic<int>   soloBand { -1 };
+
     int getLatencySamples() const { return fftSize; }
 
 private:
@@ -85,6 +89,9 @@ private:
     int samplesUntilNextFrame = 0;
     int outputReadPos         = 0;
     int dryDelayWritePos      = 0;
+
+    float soloFade       = 0.0f;   // 0 = normal sound, 1 = fully soloed (smoothed per frame)
+    int   soloActiveBand = 0;
 
     // Shared detection / gain data (identical gains are applied to every channel)
     std::array<float, ErbBandProcessor::numBands> gainPerBand;

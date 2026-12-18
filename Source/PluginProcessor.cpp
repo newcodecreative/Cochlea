@@ -148,7 +148,8 @@ void CochleaAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const int delayReadPos = (dryDelayWritePos + 1) % fftSize;
         dryDelayWritePos = (dryDelayWritePos + 1) % fftSize;
 
-        const float blend    = paramBlend.load();
+        float blend = paramBlend.load();
+        blend += (1.0f - blend) * soloFade;   // solo always plays the processed band only
         const float trimGain = juce::Decibels::decibelsToGain (
             juce::jmap (paramOutputTrim.load(), 0.0f, 1.0f, -12.0f, 12.0f));
 
@@ -268,6 +269,16 @@ void CochleaAudioProcessor::computeBinGains()
 
     const bool autoGain = paramAutoGain.load();
 
+    // Band solo: fade a band-pass mask in and out (a few frames) so there are no clicks
+    const int soloReq = soloBand.load();
+    if (soloReq >= 0)
+        soloActiveBand = juce::jlimit (0, ErbBandProcessor::numBands - 1, soloReq);
+    const float soloTarget = (soloReq >= 0) ? 1.0f : 0.0f;
+    soloFade += 0.35f * (soloTarget - soloFade);
+    if (std::abs (soloTarget - soloFade) < 0.01f)
+        soloFade = soloTarget;
+    const bool applySolo = soloFade > 0.0f;
+
     for (int bin = 0; bin < numBins; ++bin)
     {
         float binHz = (float (bin) / float (numBins)) * float (getSampleRate() / 2.0);
@@ -316,7 +327,18 @@ void CochleaAudioProcessor::computeBinGains()
                             (binHz - (highCornerHz - highWidthHz)) / (2.0f * highWidthHz));
         float highShelfGain = 1.0f + (highGainLin - 1.0f) * highShelfT;
 
-        binGains[(size_t) bin] = gain * makeup * lowShelfGain * midBellGain * highShelfGain;
+        float soloMix = 1.0f;
+        if (applySolo)
+        {
+            // Fractional band position of this bin, same axis as the gain interpolation
+            const float d = std::abs (float (lowerBand) + t - float (soloActiveBand));
+            const float m = (d <= 0.35f) ? 1.0f
+                          : (d >= 0.65f) ? 0.0f
+                          : 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (d - 0.35f) / 0.3f);
+            soloMix = (1.0f - soloFade) + soloFade * m;
+        }
+
+        binGains[(size_t) bin] = gain * makeup * lowShelfGain * midBellGain * highShelfGain * soloMix;
     }
 }
 

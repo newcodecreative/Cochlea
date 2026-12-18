@@ -166,7 +166,7 @@ void CochleaAudioProcessorEditor::paint (juce::Graphics& g)
 
 void CochleaAudioProcessorEditor::resized()
 {
-    display.setBounds (DISP_X, DISP_Y, DISP_W, DISP_H);
+    display.setBounds (0, 0, PLUGIN_W, PLUGIN_H);
 
     auto place = [&] (juce::Component& c, int cx, int cy, int w, int h) {
         c.setBounds (cx - w/2, cy - h/2, w, h);
